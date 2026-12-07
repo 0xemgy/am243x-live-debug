@@ -4,7 +4,7 @@
   "description": "Multicore debugger for AM243x Cortex-R5F cores via the TI debug server (any CCS-supported probe, e.g. Blackhawk XDS560v2): run control, disassembly, memory, registers, peripherals, non-intrusive live watch and live graphs.",
   "version": "0.1.0",
   "publisher": "am243x-live-debug",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "private": true,
   "engines": {
     "vscode": "^1.90.0"
@@ -165,6 +165,16 @@
               "bridgeLog": {
                 "type": "string",
                 "description": "Optional path of a log file for the debugger bridge (for bug reports)."
+              },
+              "breakpointType": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "hardware",
+                  "software"
+                ],
+                "default": "auto",
+                "description": "Breakpoint kind requested from the debug server. 'auto' lets it choose (software in RAM, hardware in flash/ROM). The R5F has 8 hardware breakpoints per core."
               }
             }
           },
@@ -203,6 +213,20 @@
               },
               "bridgeLog": {
                 "type": "string"
+              },
+              "breakpointType": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "hardware",
+                  "software"
+                ],
+                "default": "auto",
+                "description": "Breakpoint kind requested from the debug server. 'auto' lets it choose (software in RAM, hardware in flash/ROM). The R5F has 8 hardware breakpoints per core."
+              },
+              "initScript": {
+                "type": "string",
+                "description": "Optional CCS Scripting (JavaScript) file run after the debugger is configured and before the cores are connected, e.g. a SOC/sciclient init script. It is called as module.exports(ds, sessions, require)."
               }
             }
           }
@@ -753,7 +777,7 @@
     "typecheck": "tsc -p . --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/unit/*.test.ts",
     "test:webview": "node test/webview/graph.check.mjs",
-    "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix",
+    "package": "npm run build && vsce package --no-dependencies --skip-license --no-rewrite-relative-links --allow-missing-repository -o am243x-live-debug.vsix",
     "test:integration": "node test/integration/run.mjs",
     "screenshot": "node test/ui/screenshot.cjs docs/images/shot"
   },
