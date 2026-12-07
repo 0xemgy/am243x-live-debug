@@ -220,7 +220,7 @@ export class Target extends EventEmitter {
     if (method === "state") {
       const p = params as StateNotification;
       const core = this.cores.find((c) => c.key === p.key);
-      if (!core) return;
+      if (!core || core.halted === p.halted) return; // initial/duplicate report
       core.halted = p.halted;
       if (p.halted) {
         core.lastReason = core.pendingReason ?? "halt";
