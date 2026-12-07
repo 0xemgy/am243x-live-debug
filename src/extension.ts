@@ -24,7 +24,15 @@ interface Connection {
 let conn: Connection | undefined;
 let connecting = false;
 
-export function activate(ctx: vscode.ExtensionContext) {
+/** Returned from activate() for integration tests and other extensions. */
+export interface Am243xApi {
+  liveWatch: LiveWatchEngine;
+  peripherals: PeripheralsView;
+  registers: CoreRegistersView;
+  readonly target: Target | undefined;
+}
+
+export function activate(ctx: vscode.ExtensionContext): Am243xApi {
   const out = vscode.window.createOutputChannel("AM243x Debug", { log: true });
   const cfg = () => vscode.workspace.getConfiguration("am243x");
 
@@ -284,17 +292,29 @@ export function activate(ctx: vscode.ExtensionContext) {
       for (const [core, expr] of [
         ["R5FSS0_0", "g_sine"],
         ["R5FSS0_0", "g_triangle"],
+        ["R5FSS0_0", "g_motor.current_mA"],
         ["R5FSS0_0", "g_motor"],
         ["R5FSS0_1", "g_counter"],
         ["R5FSS1_0", "g_samples"],
       ])
         await lw.add({ core, expr });
     }
+    // the graph opens beside the source once the first stop has shown it
+    const firstStop = new Promise<void>((resolve) => {
+      const sub = vscode.window.onDidChangeVisibleTextEditors((eds) => {
+        if (eds.some((e) => e.document.uri.fsPath.endsWith("app.c"))) {
+          sub.dispose();
+          resolve();
+        }
+      });
+      setTimeout(() => (sub.dispose(), resolve()), 8000);
+    });
     const ok = await vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], demoConfig());
-    if (ok) {
-      const g = GraphPanel.show(ctx, lw);
-      for (const e of lw.entries.filter((x) => x.spec.expr === "g_sine" || x.spec.expr === "g_triangle")) g.add(e);
-    }
+    if (!ok) return;
+    await firstStop;
+    const g = GraphPanel.show(ctx, lw);
+    for (const e of lw.entries.filter((x) => x.spec.expr === "g_triangle" || x.spec.expr === "g_motor.current_mA")) g.add(e);
+    void vscode.commands.executeCommand("am243x.liveWatch.focus", { preserveFocus: true });
   });
 
   reg("am243x.liveWatch.add", async () => {
@@ -478,6 +498,15 @@ export function activate(ctx: vscode.ExtensionContext) {
       }
     }),
   );
+
+  return {
+    liveWatch: lw,
+    peripherals: perView,
+    registers: regsView,
+    get target() {
+      return conn?.target;
+    },
+  };
 }
 
 export async function deactivate() {

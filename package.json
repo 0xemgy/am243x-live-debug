@@ -310,21 +310,27 @@
         {
           "id": "am243x.cores",
           "name": "R5F Cores",
-          "when": "am243x.connected"
-        },
-        {
-          "id": "am243x.liveWatch",
-          "name": "Live Watch"
+          "when": "am243x.connected",
+          "visibility": "visible"
         },
         {
           "id": "am243x.registers",
           "name": "Core Registers",
-          "when": "am243x.connected"
+          "when": "am243x.connected",
+          "visibility": "collapsed"
+        }
+      ],
+      "am243xLive": [
+        {
+          "id": "am243x.liveWatch",
+          "name": "Live Watch",
+          "visibility": "visible"
         },
         {
           "id": "am243x.peripherals",
           "name": "Peripherals",
-          "when": "am243x.connected"
+          "when": "am243x.connected",
+          "visibility": "visible"
         }
       ]
     },
@@ -336,7 +342,7 @@
       },
       {
         "command": "am243x.liveWatch.add",
-        "title": "Add Live Watch Expression…",
+        "title": "Add Live Watch Expression\u2026",
         "category": "AM243x",
         "icon": "$(add)"
       },
@@ -359,18 +365,18 @@
       },
       {
         "command": "am243x.liveWatch.edit",
-        "title": "Edit Value (live)…",
+        "title": "Edit Value (live)\u2026",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.liveWatch.format",
-        "title": "Set Display Format…",
+        "title": "Set Display Format\u2026",
         "category": "AM243x"
       },
       {
         "command": "am243x.liveWatch.rate",
-        "title": "Set Refresh Rate…",
+        "title": "Set Refresh Rate\u2026",
         "category": "AM243x",
         "icon": "$(dashboard)"
       },
@@ -418,7 +424,7 @@
       },
       {
         "command": "am243x.cores.reset",
-        "title": "Reset Core…",
+        "title": "Reset Core\u2026",
         "category": "AM243x",
         "icon": "$(debug-restart)"
       },
@@ -436,13 +442,13 @@
       },
       {
         "command": "am243x.registers.edit",
-        "title": "Edit Register…",
+        "title": "Edit Register\u2026",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.registers.selectCore",
-        "title": "Select Core…",
+        "title": "Select Core\u2026",
         "category": "AM243x",
         "icon": "$(server-process)"
       },
@@ -460,18 +466,18 @@
       },
       {
         "command": "am243x.peripherals.edit",
-        "title": "Edit Register/Bitfield…",
+        "title": "Edit Register/Bitfield\u2026",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.peripherals.loadSvd",
-        "title": "Load SVD File…",
+        "title": "Load SVD File\u2026",
         "category": "AM243x"
       },
       {
         "command": "am243x.peripherals.filter",
-        "title": "Filter Peripherals…",
+        "title": "Filter Peripherals\u2026",
         "category": "AM243x",
         "icon": "$(filter)"
       },
@@ -730,6 +736,15 @@
           "description": "Allow the Memory and Disassembly views to read through the debug access port while the core runs."
         }
       }
+    },
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "am243xLive",
+          "title": "R5F Live",
+          "icon": "media/icon.svg"
+        }
+      ]
     }
   },
   "scripts": {
@@ -738,18 +753,21 @@
     "typecheck": "tsc -p . --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/unit/*.test.ts",
     "test:webview": "node test/webview/graph.check.mjs",
-    "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix"
+    "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix",
+    "test:integration": "node test/integration/run.mjs",
+    "screenshot": "node test/ui/screenshot.cjs docs/images/shot"
   },
   "devDependencies": {
+    "@alexaltea/capstone-js": "5.0.9",
     "@types/node": "^20.11.0",
     "@types/vscode": "~1.90.0",
     "@vscode/debugadapter": "^1.68.0",
     "@vscode/debugprotocol": "^1.68.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.2.0",
     "esbuild": "^0.24.0",
-    "typescript": "^5.6.0",
     "tsx": "^4.19.0",
-    "uplot": "^1.6.31",
-    "@alexaltea/capstone-js": "5.0.9"
+    "typescript": "^5.6.0",
+    "uplot": "^1.6.31"
   }
 }

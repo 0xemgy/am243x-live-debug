@@ -11,6 +11,11 @@ export type LwNode =
   | { kind: "child"; entry: WatchEntry; key: string; name: string; expr: string; type: DType; member?: DMember; offset: number };
 
 const CHUNK = 100;
+/**
+ * VS Code debounces tree change events (~200 ms) in the extension host: a steady stream of
+ * refreshes faster than that starves the view completely. Keep a gap > 200 ms.
+ */
+export const REFRESH_MS = 300;
 const CACHE_HINT: Record<string, string> = {
   msram: "MSRAM: if this region is cached write-back on the R5F, live values can lag behind (see docs/LIMITATIONS.md).",
   ddr: "DDR: if this region is cached write-back on the R5F, live values can lag behind (see docs/LIMITATIONS.md).",
@@ -18,7 +23,7 @@ const CACHE_HINT: Record<string, string> = {
   peripheral: "Peripheral register: read live through the system bus.",
 };
 
-/** Tree view for live watch entries; refreshes at most ~10×/s regardless of the sample rate. */
+/** Tree view for live watch entries; refreshes ~3×/s regardless of the sample rate (the graph shows every sample). */
 export class LiveWatchView implements vscode.TreeDataProvider<LwNode> {
   private readonly emitter = new vscode.EventEmitter<LwNode | LwNode[] | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
@@ -29,6 +34,7 @@ export class LiveWatchView implements vscode.TreeDataProvider<LwNode> {
   private timer?: NodeJS.Timeout;
   private prevText = new Map<string, string>();
   private changedAt = new Map<string, number>();
+  private lastFire = 0;
 
   constructor(private readonly lw: LiveWatchEngine) {
     lw.on("changed", () => {
@@ -38,7 +44,7 @@ export class LiveWatchView implements vscode.TreeDataProvider<LwNode> {
     });
     lw.on("update", (list: WatchEntry[]) => {
       for (const e of list) this.dirty.add(e.id);
-      this.timer ??= setTimeout(() => this.flush(), 100);
+      this.timer ??= setTimeout(() => this.flush(), Math.max(0, this.lastFire + REFRESH_MS - Date.now()));
     });
   }
 
@@ -46,6 +52,7 @@ export class LiveWatchView implements vscode.TreeDataProvider<LwNode> {
     this.timer = undefined;
     const nodes = [...this.dirty].map((id) => this.entryNodes.get(id)).filter((n): n is LwNode => !!n);
     this.dirty.clear();
+    this.lastFire = Date.now();
     if (nodes.length) this.emitter.fire(nodes);
   }
 

@@ -422,7 +422,7 @@ export class PeripheralsView extends RegisterTree {
       } finally {
         busy = false;
       }
-    }, 250);
+    }, 500); // > VS Code's tree refresh debounce, see REFRESH_MS
   }
 
   setFilter(f: string) {
