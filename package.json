@@ -1,0 +1,314 @@
+{
+  "name": "am243x-live-debug",
+  "displayName": "AM243x Multicore Live Debug (R5F)",
+  "description": "Multicore debugger for AM243x Cortex-R5F cores via the TI debug server (any CCS-supported probe, e.g. Blackhawk XDS560v2): run control, disassembly, memory, registers, peripherals, non-intrusive live watch and live graphs.",
+  "version": "0.1.0",
+  "publisher": "am243x-live-debug",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
+  "keywords": [
+    "AM2434",
+    "AM243x",
+    "Cortex-R5",
+    "R5F",
+    "multicore",
+    "live watch",
+    "XDS560",
+    "Blackhawk",
+    "CCS"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onDebugResolve:am243x",
+    "onDebugDynamicConfigurations:am243x",
+    "onView:am243x.liveWatch"
+  ],
+  "contributes": {
+    "breakpoints": [
+      { "language": "c" },
+      { "language": "cpp" },
+      { "language": "arm" },
+      { "language": "asm" }
+    ],
+    "debuggers": [
+      {
+        "type": "am243x",
+        "label": "AM243x R5F (TI debug server)",
+        "languages": ["c", "cpp", "asm", "arm"],
+        "configurationAttributes": {
+          "launch": {
+            
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": ["ccs", "simulator"],
+                "default": "ccs",
+                "description": "'ccs' drives real hardware through the TI debug server of your CCS install. 'simulator' runs a built-in 4-core simulator (no hardware needed)."
+              },
+              "ccsRoot": {
+                "type": "string",
+                "description": "CCS installation root (the folder that contains 'ccs/'), e.g. C:/ti/ccs2100. Defaults to the am243x.ccsRoot setting, then auto-detection."
+              },
+              "ccxml": {
+                "type": "string",
+                "description": "Target configuration file (.ccxml) created in CCS for your board and Blackhawk probe."
+              },
+              "initScript": {
+                "type": "string",
+                "description": "Optional CCS Scripting (JavaScript) file run after the debugger is configured and before the cores are connected, e.g. a SOC/sciclient init script. It is called as module.exports(ds, sessions, require)."
+              },
+              "dapCore": {
+                "type": "string",
+                "default": "CS_DAP_0",
+                "description": "Regular expression matching the debug access port (system bus) entry of your .ccxml. Used for non-intrusive memory access while cores run."
+              },
+              "cores": {
+                "type": "array",
+                "description": "The cores to debug. Each core gets its own debug session.",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "match"],
+                  "properties": {
+                    "name": { "type": "string", "description": "Display name, e.g. R5FSS0_0." },
+                    "match": { "type": "string", "description": "Regular expression matching the core in the .ccxml core list, e.g. 'Cortex_R5_0_0|R5FSS0_0'." },
+                    "program": { "type": "string", "description": "ELF (.out) for this core." },
+                    "load": { "type": "string", "enum": ["program", "symbols", "none"], "default": "program", "description": "'program' loads code and symbols, 'symbols' only loads debug info (attach to running code), 'none' does neither." },
+                    "tcm": {
+                      "type": "object",
+                      "description": "Override of the local->global TCM mapping for this core (see docs/LIMITATIONS.md).",
+                      "properties": {
+                        "atcmGlobal": { "type": "string" },
+                        "btcmGlobal": { "type": "string" }
+                      }
+                    },
+                    "runToMain": { "type": "boolean", "default": true },
+                    "globalBreakpoint": { "type": "boolean", "default": false, "description": "Join the cross-trigger group: halts when any other core in the group halts." }
+                  }
+                }
+              },
+              "resetOnConnect": { "type": "boolean", "default": false, "description": "Issue a CPU reset on each core before loading." },
+              "haltOnConnect": { "type": "boolean", "default": true, "description": "Halt the cores after connecting. Set false for a fully non-intrusive attach." },
+              "sourceMap": { "type": "object", "description": "Map compile-time source path prefixes to local paths, e.g. {\"C:/build\": \"${workspaceFolder}\"}." },
+              "svdFile": { "type": "string", "description": "Optional SVD file for the Peripherals view. Without it, register definitions come from the TI debug server (targetdb)." },
+              "openCcsSideBySide": { "type": "boolean", "default": false, "description": "Also launch the CCS IDE attached to the same debugger (handy for comparing views)." },
+              "bridgeLog": { "type": "string", "description": "Optional path of a log file for the debugger bridge (for bug reports)." }
+            }
+          },
+          "attach": {
+            
+            "properties": {
+              "backend": { "type": "string", "enum": ["ccs", "simulator"], "default": "ccs" },
+              "ccsRoot": { "type": "string" },
+              "ccxml": { "type": "string" },
+              "dapCore": { "type": "string", "default": "CS_DAP_0" },
+              "cores": { "type": "array" },
+              "haltOnConnect": { "type": "boolean", "default": false },
+              "sourceMap": { "type": "object" },
+              "svdFile": { "type": "string" },
+              "bridgeLog": { "type": "string" }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "am243x",
+            "request": "launch",
+            "name": "AM2434: 4x R5F (Blackhawk)",
+            "backend": "ccs",
+            "ccxml": "${workspaceFolder}/targetConfigs/AM2434_Blackhawk.ccxml",
+            "cores": [
+              { "name": "R5FSS0_0", "match": "Cortex_R5_0_0|R5FSS0_0|R5_0_0", "program": "${workspaceFolder}/core0/Debug/core0.out" },
+              { "name": "R5FSS0_1", "match": "Cortex_R5_0_1|R5FSS0_1|R5_0_1", "program": "${workspaceFolder}/core1/Debug/core1.out" },
+              { "name": "R5FSS1_0", "match": "Cortex_R5_1_0|R5FSS1_0|R5_1_0", "program": "${workspaceFolder}/core2/Debug/core2.out" },
+              { "name": "R5FSS1_1", "match": "Cortex_R5_1_1|R5FSS1_1|R5_1_1", "program": "${workspaceFolder}/core3/Debug/core3.out" }
+            ]
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "AM243x: launch 4x R5F (CCS debug server)",
+            "description": "Load and debug all four R5F cores through a CCS target configuration",
+            "body": {
+              "type": "am243x",
+              "request": "launch",
+              "name": "AM2434: 4x R5F",
+              "backend": "ccs",
+              "ccxml": "^\"\\${workspaceFolder}/targetConfigs/AM2434.ccxml\"",
+              "cores": [
+                { "name": "R5FSS0_0", "match": "Cortex_R5_0_0|R5FSS0_0", "program": "^\"\\${workspaceFolder}/core0.out\"" },
+                { "name": "R5FSS0_1", "match": "Cortex_R5_0_1|R5FSS0_1", "program": "^\"\\${workspaceFolder}/core1.out\"" },
+                { "name": "R5FSS1_0", "match": "Cortex_R5_1_0|R5FSS1_0", "program": "^\"\\${workspaceFolder}/core2.out\"" },
+                { "name": "R5FSS1_1", "match": "Cortex_R5_1_1|R5FSS1_1", "program": "^\"\\${workspaceFolder}/core3.out\"" }
+              ]
+            }
+          },
+          {
+            "label": "AM243x: attach to running R5F cores (non-intrusive)",
+            "description": "Attach without halting or loading; symbols only",
+            "body": {
+              "type": "am243x",
+              "request": "attach",
+              "name": "AM2434: attach",
+              "backend": "ccs",
+              "ccxml": "^\"\\${workspaceFolder}/targetConfigs/AM2434.ccxml\"",
+              "haltOnConnect": false,
+              "cores": [
+                { "name": "R5FSS0_0", "match": "Cortex_R5_0_0|R5FSS0_0", "program": "^\"\\${workspaceFolder}/core0.out\"", "load": "symbols" }
+              ]
+            }
+          },
+          {
+            "label": "AM243x: simulator demo (no hardware)",
+            "description": "Try the debugger UI with the built-in 4-core simulator",
+            "body": {
+              "type": "am243x",
+              "request": "launch",
+              "name": "AM243x simulator demo",
+              "backend": "simulator"
+            }
+          }
+        ]
+      }
+    ],
+    "viewsContainers": {
+      "panel": [
+        { "id": "am243xPanel", "title": "R5F Live", "icon": "media/icon.svg" }
+      ]
+    },
+    "views": {
+      "debug": [
+        { "id": "am243x.cores", "name": "R5F Cores", "when": "am243x.connected" },
+        { "id": "am243x.liveWatch", "name": "Live Watch" },
+        { "id": "am243x.registers", "name": "Core Registers", "when": "am243x.connected" },
+        { "id": "am243x.peripherals", "name": "Peripherals", "when": "am243x.connected" }
+      ]
+    },
+    "commands": [
+      { "command": "am243x.startDemo", "title": "Start Simulator Demo (no hardware)", "category": "AM243x" },
+      { "command": "am243x.liveWatch.add", "title": "Add Live Watch Expression…", "category": "AM243x", "icon": "$(add)" },
+      { "command": "am243x.liveWatch.addFromEditor", "title": "Add to Live Watch", "category": "AM243x" },
+      { "command": "am243x.liveWatch.remove", "title": "Remove", "category": "AM243x", "icon": "$(close)" },
+      { "command": "am243x.liveWatch.removeAll", "title": "Remove All", "category": "AM243x", "icon": "$(clear-all)" },
+      { "command": "am243x.liveWatch.edit", "title": "Edit Value (live)…", "category": "AM243x", "icon": "$(edit)" },
+      { "command": "am243x.liveWatch.format", "title": "Set Display Format…", "category": "AM243x" },
+      { "command": "am243x.liveWatch.rate", "title": "Set Refresh Rate…", "category": "AM243x", "icon": "$(dashboard)" },
+      { "command": "am243x.liveWatch.pause", "title": "Pause/Resume Live Updates", "category": "AM243x", "icon": "$(debug-pause)" },
+      { "command": "am243x.liveWatch.toGraph", "title": "Add to Live Graph", "category": "AM243x", "icon": "$(graph-line)" },
+      { "command": "am243x.graph.open", "title": "Open Live Graph", "category": "AM243x", "icon": "$(graph-line)" },
+      { "command": "am243x.cores.haltAll", "title": "Halt All Cores", "category": "AM243x", "icon": "$(debug-pause)" },
+      { "command": "am243x.cores.runAll", "title": "Run All Cores", "category": "AM243x", "icon": "$(debug-continue)" },
+      { "command": "am243x.cores.halt", "title": "Halt Core", "category": "AM243x", "icon": "$(debug-pause)" },
+      { "command": "am243x.cores.run", "title": "Run Core", "category": "AM243x", "icon": "$(debug-continue)" },
+      { "command": "am243x.cores.reset", "title": "Reset Core…", "category": "AM243x", "icon": "$(debug-restart)" },
+      { "command": "am243x.cores.toggleGlobalBreakpoint", "title": "Toggle Cross-Trigger (global breakpoint)", "category": "AM243x", "icon": "$(link)" },
+      { "command": "am243x.registers.refresh", "title": "Refresh Registers", "category": "AM243x", "icon": "$(refresh)" },
+      { "command": "am243x.registers.edit", "title": "Edit Register…", "category": "AM243x", "icon": "$(edit)" },
+      { "command": "am243x.registers.selectCore", "title": "Select Core…", "category": "AM243x", "icon": "$(server-process)" },
+      { "command": "am243x.peripherals.refresh", "title": "Refresh Peripherals", "category": "AM243x", "icon": "$(refresh)" },
+      { "command": "am243x.peripherals.toggleLive", "title": "Toggle Live Refresh", "category": "AM243x", "icon": "$(pulse)" },
+      { "command": "am243x.peripherals.edit", "title": "Edit Register/Bitfield…", "category": "AM243x", "icon": "$(edit)" },
+      { "command": "am243x.peripherals.loadSvd", "title": "Load SVD File…", "category": "AM243x" },
+      { "command": "am243x.peripherals.filter", "title": "Filter Peripherals…", "category": "AM243x", "icon": "$(filter)" },
+      { "command": "am243x.openCcs", "title": "Open CCS IDE Attached to this Debugger", "category": "AM243x" },
+      { "command": "am243x.showBridgeLog", "title": "Show Debugger Bridge Log", "category": "AM243x" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "am243x.liveWatch.add", "when": "view == am243x.liveWatch", "group": "navigation@1" },
+        { "command": "am243x.graph.open", "when": "view == am243x.liveWatch", "group": "navigation@2" },
+        { "command": "am243x.liveWatch.pause", "when": "view == am243x.liveWatch", "group": "navigation@3" },
+        { "command": "am243x.liveWatch.removeAll", "when": "view == am243x.liveWatch", "group": "navigation@4" },
+        { "command": "am243x.cores.haltAll", "when": "view == am243x.cores", "group": "navigation@1" },
+        { "command": "am243x.cores.runAll", "when": "view == am243x.cores", "group": "navigation@2" },
+        { "command": "am243x.registers.selectCore", "when": "view == am243x.registers", "group": "navigation@1" },
+        { "command": "am243x.registers.refresh", "when": "view == am243x.registers", "group": "navigation@2" },
+        { "command": "am243x.peripherals.filter", "when": "view == am243x.peripherals", "group": "navigation@1" },
+        { "command": "am243x.peripherals.refresh", "when": "view == am243x.peripherals", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "am243x.liveWatch.toGraph", "when": "view == am243x.liveWatch && viewItem =~ /scalar/", "group": "inline@1" },
+        { "command": "am243x.liveWatch.edit", "when": "view == am243x.liveWatch && viewItem =~ /scalar/", "group": "inline@2" },
+        { "command": "am243x.liveWatch.remove", "when": "view == am243x.liveWatch && viewItem =~ /root/", "group": "inline@3" },
+        { "command": "am243x.liveWatch.format", "when": "view == am243x.liveWatch", "group": "1_fmt" },
+        { "command": "am243x.liveWatch.rate", "when": "view == am243x.liveWatch && viewItem =~ /root/", "group": "1_fmt" },
+        { "command": "am243x.cores.halt", "when": "view == am243x.cores && viewItem == core-running", "group": "inline@1" },
+        { "command": "am243x.cores.run", "when": "view == am243x.cores && viewItem == core-halted", "group": "inline@1" },
+        { "command": "am243x.cores.reset", "when": "view == am243x.cores && viewItem =~ /^core-/", "group": "inline@2" },
+        { "command": "am243x.cores.toggleGlobalBreakpoint", "when": "view == am243x.cores && viewItem =~ /^core-/", "group": "inline@3" },
+        { "command": "am243x.registers.edit", "when": "view == am243x.registers && viewItem =~ /writable/", "group": "inline@1" },
+        { "command": "am243x.peripherals.toggleLive", "when": "view == am243x.peripherals && viewItem =~ /^group/", "group": "inline@1" },
+        { "command": "am243x.peripherals.edit", "when": "view == am243x.peripherals && viewItem =~ /writable/", "group": "inline@2" }
+      ],
+      "editor/context": [
+        { "command": "am243x.liveWatch.addFromEditor", "when": "am243x.connected && editorHasSelection", "group": "debug@9" }
+      ],
+      "debug/toolBar": [
+        { "command": "am243x.cores.haltAll", "when": "debugType == am243x", "group": "navigation@20" },
+        { "command": "am243x.cores.runAll", "when": "debugType == am243x", "group": "navigation@21" }
+      ]
+    },
+    "configuration": {
+      "title": "AM243x Live Debug",
+      "properties": {
+        "am243x.ccsRoot": {
+          "type": "string",
+          "default": "",
+          "description": "CCS installation root (contains the 'ccs' folder), e.g. C:/ti/ccs2100. Empty = auto-detect C:/ti/ccs*."
+        },
+        "am243x.liveWatch.defaultRateHz": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0.2,
+          "maximum": 2000,
+          "description": "Default refresh rate of live watch expressions (Hz)."
+        },
+        "am243x.liveWatch.accessMode": {
+          "type": "string",
+          "enum": ["dap", "haltReadResume"],
+          "default": "dap",
+          "enumDescriptions": [
+            "Non-intrusive: read through the debug access port (system bus) while the cores run.",
+            "Intrusive: briefly halt the core, read through the core (cache-coherent), resume. Disturbs real-time behaviour."
+          ],
+          "description": "How live values are read while a core runs."
+        },
+        "am243x.graph.maxPoints": {
+          "type": "number",
+          "default": 200000,
+          "description": "Maximum samples kept per graph signal (older samples are dropped)."
+        },
+        "am243x.memory.runningReads": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow the Memory and Disassembly views to read through the debug access port while the core runs."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 test/unit/*.test.ts",
+    "test:webview": "node test/webview/graph.check.mjs",
+    "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/debugadapter": "^1.68.0",
+    "@vscode/debugprotocol": "^1.68.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0",
+    "tsx": "^4.19.0",
+    "uplot": "^1.6.31",
+    "@alexaltea/capstone-js": "5.0.9"
+  }
+}
