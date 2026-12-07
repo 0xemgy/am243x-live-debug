@@ -53,6 +53,8 @@ export interface CoreSessionOptions {
   /** Extension-side notification when this session's core stops/continues (views refresh). */
   onStateChange?: (core: Core, halted: boolean) => void;
   breakpointType?: "auto" | "hardware" | "software";
+  /** Allow memory/disassembly reads through the debug access port while the core runs (default true). */
+  runningReads?: () => boolean;
 }
 
 let nextDapBpId = 1;
@@ -958,6 +960,7 @@ export class CoreDebugSession extends DebugSession {
     const addr = Number(BigInt(args.memoryReference)) + (args.offset ?? 0);
     const count = Math.min(args.count, 0x20000);
     try {
+      if (!this.core.halted && this.opts.runningReads && !this.opts.runningReads()) throw new Error("core is running (am243x.memory.runningReads is off)");
       const data = await this.target.readMemory(this.core, addr >>> 0, count);
       response.body = { address: hexAddr(addr), data: Buffer.from(data).toString("base64") };
     } catch (e) {

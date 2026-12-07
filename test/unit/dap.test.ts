@@ -60,7 +60,7 @@ before(async () => {
     nodePath: process.execPath,
     cores: [{ name: "R5FSS0_0", match: "Cortex_R5_0_0", program: join(root, "test/fixtures/elf/core0.out") }],
   });
-  c = new Client(new CoreDebugSession({ target, core: target.cores[0], vendorDir: join(root, "dist/vendor") }));
+  c = new Client(new CoreDebugSession({ target, core: target.cores[0], vendorDir: join(root, "dist/vendor"), sourceMap: { "/am243x-demo/src": join(root, "test/fixtures/src") } }));
   await c.req("initialize", { adapterID: "am243x", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true });
   await c.req("attach", {});
 });

@@ -380,6 +380,13 @@ export class Target extends EventEmitter {
     return this.client.request<Uint8Array>("readMem", { key: this.dapKey, address, length });
   }
 
+  /** Several system-bus blocks in one round trip; a failing block yields an Error in its slot. */
+  async readGlobalMany(blocks: { address: number; length: number }[]): Promise<(Uint8Array | Error)[]> {
+    if (!this.dapKey) throw new TargetError("no debug access port session");
+    const r: any[] = await this.client.request("readMany", { key: this.dapKey, blocks });
+    return r.map((x) => (x instanceof Uint8Array ? x : new TargetError(x?.error ?? "read failed")));
+  }
+
   writeGlobal(address: number, data: Uint8Array): Promise<void> {
     if (!this.dapKey) return Promise.reject(new TargetError("no debug access port session"));
     return this.client.request("writeMem", { key: this.dapKey, address, data });

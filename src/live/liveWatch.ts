@@ -133,6 +133,11 @@ export class LiveWatchEngine extends EventEmitter {
     this.emit("changed");
   }
 
+  /** Re-plan sampling after a settings change (default rate, access mode). */
+  refreshSampler() {
+    this.scheduleRebuild();
+  }
+
   rateOf(e: WatchEntry): number {
     return e.spec.rateHz ?? this.defaultRateHz;
   }
