@@ -176,7 +176,7 @@ export class CoreDebugSession extends DebugSession {
   // ------------------------------------------------------------ state flow
 
   private async onCoreState(halted: boolean) {
-    if (this.quiet > 0 || this.disposed) return;
+    if (this.quiet > 0 || this.disposed || this.target.isQuiet(this.core)) return;
     this.opts.onStateChange?.(this.core, halted);
     if (!halted) {
       this.invalidateCaches();
@@ -229,21 +229,8 @@ export class CoreDebugSession extends DebugSession {
   }
 
   /** Run fn with the core halted, without reporting the temporary halt to the UI. */
-  private async withHalted<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.core.halted) return fn();
-    this.quiet++;
-    try {
-      await this.target.halt(this.core);
-      const t0 = Date.now();
-      while (!this.core.halted && Date.now() - t0 < 3000) await new Promise((r) => setTimeout(r, 5));
-      try {
-        return await fn();
-      } finally {
-        await this.target.run(this.core);
-      }
-    } finally {
-      setTimeout(() => this.quiet--, 100);
-    }
+  private withHalted<T>(fn: () => Promise<T>): Promise<T> {
+    return this.target.withCoreHalted(this.core, fn);
   }
 
   private out(text: string, category: "console" | "stderr" | "stdout" = "console") {

@@ -96,6 +96,34 @@ export class Target extends EventEmitter {
   version = "";
   isSimulator = false;
   private disposed = false;
+  private quietCores = new Map<Core, number>();
+
+  /** True while a short internal halt (e.g. to set a breakpoint) is in progress. */
+  isQuiet(core: Core): boolean {
+    return (this.quietCores.get(core) ?? 0) > 0;
+  }
+
+  /**
+   * Run fn with the core halted. If it was running it is halted, fn runs, and the core is
+   * resumed; listeners see isQuiet(core) === true for the whole operation so the UI does not
+   * report a stop.
+   */
+  async withCoreHalted<T>(core: Core, fn: () => Promise<T>): Promise<T> {
+    if (core.halted && !this.isQuiet(core)) return fn();
+    this.quietCores.set(core, (this.quietCores.get(core) ?? 0) + 1);
+    const wasRunning = !core.halted;
+    try {
+      if (wasRunning) {
+        await this.call(core.key, "target.halt");
+        core.halted = true;
+      }
+      return await fn();
+    } finally {
+      if (wasRunning) await this.call(core.key, "target.run", false).catch(() => undefined);
+      // keep quiet until the bridge's state reports for this operation have arrived
+      setTimeout(() => this.quietCores.set(core, Math.max(0, (this.quietCores.get(core) ?? 1) - 1)), 150);
+    }
+  }
 
   private constructor(public readonly client: BridgeClient, public readonly config: TargetConfig) {
     super();

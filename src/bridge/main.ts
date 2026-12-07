@@ -320,6 +320,11 @@ function runSampler() {
     const errors: (string | null)[] = [];
     let anyErr = false;
     for (const b of cfg.blocks) {
+      if ((b.every ?? 1) > 1 && samplerSeq % (b.every ?? 1) !== 0) {
+        data.push(null);
+        errors.push(null);
+        continue;
+      }
       try {
         data.push(s ? readBlock(s, b.address, b.length) : null);
         errors.push(s ? null : `no session ${cfg.key}`);

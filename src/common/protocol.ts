@@ -83,6 +83,8 @@ export interface ConfigureResult {
 export interface SamplerBlock {
   address: number;
   length: number;
+  /** Read only every Nth sampler tick (per-signal rate). Default 1. */
+  every?: number;
 }
 export interface SamplerParams {
   /** Session key used for the reads (normally the DAP session). */
@@ -91,6 +93,8 @@ export interface SamplerParams {
   blocks: SamplerBlock[];
 }
 export interface SamplesNotification {
+  /** Tick counter; a block with every=N is read when seq % N === 0. */
+  seq: number;
   /** Host time in ms (performance.now() of the bridge process) at the start of the batch. */
   t: number;
   /** Duration of the batch in ms. */
