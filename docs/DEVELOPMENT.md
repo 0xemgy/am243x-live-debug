@@ -1,7 +1,7 @@
 # Development
 
 ## Prerequisites
-- Node.js 20+ and npm.
+- Node.js 22+ and npm (the unit test script relies on Node expanding the test glob itself, also on Windows).
 - Optional: `clang` and `ld.lld` (LLVM ≥ 14), only to rebuild the fixture ELFs (`test/fixtures/build.sh`).
 - Optional: Playwright with Chromium for the webview check. Linux needs `xvfb-run` for the integration test.
 

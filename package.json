@@ -835,7 +835,7 @@
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc -p . --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 test/unit/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 \"test/unit/*.test.ts\"",
     "test:webview": "node test/webview/graph.check.mjs",
     "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix",
     "test:integration": "node test/integration/run.mjs",
