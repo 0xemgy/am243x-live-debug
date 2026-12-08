@@ -41,7 +41,7 @@ jobs:
           npm run test:webview
       - name: End-to-end test in VS Code
         run: xvfb-run -a npm run test:integration
-      - run: npx vsce package --no-dependencies --skip-license --no-rewrite-relative-links --allow-missing-repository -o am243x-live-debug-${{ github.sha }}.vsix
+      - run: npx vsce package --no-dependencies -o am243x-live-debug-${{ github.sha }}.vsix
       - uses: actions/upload-artifact@v4
         with:
           name: am243x-live-debug-vsix

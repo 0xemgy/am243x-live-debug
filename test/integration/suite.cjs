@@ -16,7 +16,7 @@ async function waitFor(what, cond, ms = 15000) {
 
 exports.run = async function run() {
   const log = (m) => console.log(`[it] ${m}`);
-  const ext = vscode.extensions.getExtension("am243x-live-debug.am243x-live-debug");
+  const ext = vscode.extensions.getExtension("0xemgy.am243x-live-debug");
   assert.ok(ext, "extension present");
   const api = await ext.activate();
 

@@ -3,9 +3,16 @@
   "displayName": "AM243x Multicore Live Debug (R5F)",
   "description": "Multicore debugger for AM243x Cortex-R5F cores via the TI debug server (any CCS-supported probe, e.g. Blackhawk XDS560v2): run control, disassembly, memory, registers, peripherals, non-intrusive live watch and live graphs.",
   "version": "0.1.0",
-  "publisher": "am243x-live-debug",
-  "license": "UNLICENSED",
-  "private": true,
+  "publisher": "0xemgy",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xemgy/am243x-live-debug.git"
+  },
+  "bugs": {
+    "url": "https://github.com/0xemgy/am243x-live-debug/issues"
+  },
+  "homepage": "https://github.com/0xemgy/am243x-live-debug#readme",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -366,7 +373,7 @@
       },
       {
         "command": "am243x.liveWatch.add",
-        "title": "Add Live Watch Expression\u2026",
+        "title": "Add Live Watch Expression…",
         "category": "AM243x",
         "icon": "$(add)"
       },
@@ -389,18 +396,18 @@
       },
       {
         "command": "am243x.liveWatch.edit",
-        "title": "Edit Value (live)\u2026",
+        "title": "Edit Value (live)…",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.liveWatch.format",
-        "title": "Set Display Format\u2026",
+        "title": "Set Display Format…",
         "category": "AM243x"
       },
       {
         "command": "am243x.liveWatch.rate",
-        "title": "Set Refresh Rate\u2026",
+        "title": "Set Refresh Rate…",
         "category": "AM243x",
         "icon": "$(dashboard)"
       },
@@ -448,7 +455,7 @@
       },
       {
         "command": "am243x.cores.reset",
-        "title": "Reset Core\u2026",
+        "title": "Reset Core…",
         "category": "AM243x",
         "icon": "$(debug-restart)"
       },
@@ -466,13 +473,13 @@
       },
       {
         "command": "am243x.registers.edit",
-        "title": "Edit Register\u2026",
+        "title": "Edit Register…",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.registers.selectCore",
-        "title": "Select Core\u2026",
+        "title": "Select Core…",
         "category": "AM243x",
         "icon": "$(server-process)"
       },
@@ -490,18 +497,18 @@
       },
       {
         "command": "am243x.peripherals.edit",
-        "title": "Edit Register/Bitfield\u2026",
+        "title": "Edit Register/Bitfield…",
         "category": "AM243x",
         "icon": "$(edit)"
       },
       {
         "command": "am243x.peripherals.loadSvd",
-        "title": "Load SVD File\u2026",
+        "title": "Load SVD File…",
         "category": "AM243x"
       },
       {
         "command": "am243x.peripherals.filter",
-        "title": "Filter Peripherals\u2026",
+        "title": "Filter Peripherals…",
         "category": "AM243x",
         "icon": "$(filter)"
       },
@@ -777,7 +784,7 @@
     "typecheck": "tsc -p . --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/unit/*.test.ts",
     "test:webview": "node test/webview/graph.check.mjs",
-    "package": "npm run build && vsce package --no-dependencies --skip-license --no-rewrite-relative-links --allow-missing-repository -o am243x-live-debug.vsix",
+    "package": "npm run build && vsce package --no-dependencies -o am243x-live-debug.vsix",
     "test:integration": "node test/integration/run.mjs",
     "screenshot": "node test/ui/screenshot.cjs docs/images/shot"
   },
