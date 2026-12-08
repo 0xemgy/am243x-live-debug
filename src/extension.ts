@@ -10,6 +10,7 @@ import { CoresView } from "./ext/coresView";
 import { GraphPanel } from "./ext/graphPanel";
 import { LiveWatchView, LwNode } from "./ext/liveWatchView";
 import { CoreRegistersView, PeripheralsView, RGroup, RNode } from "./ext/registerTree";
+import { RtosTasksView } from "./ext/rtosView";
 import { LiveWatchEngine, WatchSpec } from "./live/liveWatch";
 
 const TYPE = "am243x";
@@ -29,6 +30,7 @@ export interface Am243xApi {
   liveWatch: LiveWatchEngine;
   peripherals: PeripheralsView;
   registers: CoreRegistersView;
+  rtos: RtosTasksView;
   readonly target: Target | undefined;
 }
 
@@ -65,6 +67,10 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
   const perView = new PeripheralsView();
   const perTree = vscode.window.createTreeView("am243x.peripherals", { treeDataProvider: perView, showCollapseAll: true });
   perView.view = perTree;
+  const rtosView = new RtosTasksView();
+  const rtosTree = vscode.window.createTreeView("am243x.rtosTasks", { treeDataProvider: rtosView });
+  rtosView.view = rtosTree;
+  rtosView.setInterval(cfg().get<number>("rtos.refreshMs", 1000));
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "am243x.cores.focus";
@@ -75,7 +81,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
     status.tooltip = `${conn.target.version}\n${conn.target.cores.map((c) => `${c.name}: ${c.halted ? "halted" : "running"}`).join("\n")}`;
     status.show();
   };
-  ctx.subscriptions.push(out, lwTree, coresTree, regsTree, perTree, status, { dispose: () => lw.dispose() }, { dispose: () => perView.dispose() });
+  ctx.subscriptions.push(out, lwTree, coresTree, regsTree, perTree, status, { dispose: () => lw.dispose() }, { dispose: () => perView.dispose() }, rtosTree, { dispose: () => rtosView.dispose() });
 
   // ------------------------------------------------------------- sessions
   const demoConfig = (): vscode.DebugConfiguration => ({
@@ -164,6 +170,8 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
       coresView.attach(target);
       regsView.attach(target);
       perView.attach(target);
+      rtosView.enabled = args.rtos !== "none";
+      rtosView.attach(target);
       if (args.svdFile) loadSvd(args.svdFile);
       updateStatus();
       // the child sessions are started once the parent's launch response is out
@@ -195,6 +203,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
     coresView.attach(undefined);
     regsView.attach(undefined);
     perView.attach(undefined);
+    rtosView.attach(undefined);
     updateStatus();
     await vscode.commands.executeCommand("setContext", "am243x.connected", false);
     await c.target.dispose();
@@ -213,6 +222,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
             vendorDir: ctx.asAbsolutePath("dist/vendor"),
             sourceMap: conn.args.sourceMap,
             breakpointType: conn.args.breakpointType,
+            rtos: conn.args.rtos,
             runningReads: () => cfg().get<boolean>("memory.runningReads", true),
             onStateChange: () => updateStatus(),
           });
@@ -465,6 +475,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
     }),
   );
   reg("am243x.peripherals.refresh", () => void perView.refreshAll(true));
+  reg("am243x.rtos.refresh", () => void rtosView.refresh());
   reg("am243x.peripherals.toggleLive", (g?: RGroup) => g && perView.toggleLive(g));
   reg("am243x.peripherals.edit", (n?: RNode) => n && perView.edit(n));
   reg("am243x.peripherals.filter", async () => {
@@ -492,6 +503,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
 
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("am243x.rtos")) rtosView.setInterval(cfg().get<number>("rtos.refreshMs", 1000));
       if (e.affectsConfiguration("am243x.liveWatch")) {
         applySettings();
         updateLwDescription();
@@ -503,6 +515,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
     liveWatch: lw,
     peripherals: perView,
     registers: regsView,
+    rtos: rtosView,
     get target() {
       return conn?.target;
     },

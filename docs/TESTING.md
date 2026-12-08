@@ -16,6 +16,8 @@ walks through every feature on real hardware. Each failed or awkward step is val
 - [ ] 0.2 Press **Run All** in the debug toolbar. The graph moves and live watch values change.
 - [ ] 0.3 Try the UI: add/remove expressions, rates, formats, trigger, cursors, CSV export, live peripheral refresh.
       Note anything confusing.
+- [ ] 0.4 *RTOS Tasks* view: 4 demo tasks per core, tick and CPU load move while running. Halt all, expand the
+      `sensor` thread under a core in Call Stack, and select `prvSensorTask`: source and locals of the task.
 
 ## 1. Connect
 - [ ] 1.1 Create the `.ccxml` in CCS (AM2434 + Blackhawk XDS560v2), and check that CCS connects to all R5F cores.
@@ -73,6 +75,17 @@ For each of these, the cores keep running. Check that timing-critical code is no
 - [ ] 5.9 Peripherals: expand groups (from the debug server database). Are the names, addresses and bitfields right?
       Toggle live refresh on a timer peripheral. Edit a GPIO output bitfield.
 - [ ] 5.10 `haltReadResume` mode (setting `am243x.liveWatch.accessMode`). Values in cached RAM are current.
+
+## 5a. FreeRTOS (if your firmware uses it)
+- [ ] 5a.1 *RTOS Tasks* view (panel R5F Live): all tasks of each core with the right names, states and
+      priorities, while running. Does the tick count move?
+- [ ] 5a.2 Stack usage: compare "max" with `uxTaskGetStackHighWaterMark()` of one task. CPU load (if run-time
+      stats are on) roughly as expected?
+- [ ] 5a.3 Halt a core. The Call Stack lists the tasks as threads. Expand a **blocked** task (e.g. one in
+      `vTaskDelay` or a queue receive): is the call stack right, down to the task function?
+- [ ] 5a.4 Select the task function's frame. Are its locals plausible? Same for a task with FPU context
+      (one that uses float math), if you have one.
+- [ ] 5a.5 Break in a function called from a task function. Do upper frames (the caller) show locals?
 
 ## 6. Attach
 - [ ] 6.1 With firmware running (e.g. flashed, or after a disconnect), use the attach configuration. The cores

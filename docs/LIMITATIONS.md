@@ -57,8 +57,11 @@ extension and would be a separate decision.
 
 ## Debugging
 
-- **Locals of upper call-stack frames** are not shown. Only the top frame has locals, because there is no CFI
-  unwinding of callee-saved registers yet. The call stack itself comes from the debug server.
+- **Call stack**: the frames come from the debug server. The extension also unwinds the stack itself with the
+  program's `.debug_frame`. Where both agree, upper frames get their registers and therefore their locals. Where
+  they disagree, or the program has no `.debug_frame` (e.g. built without debug info for a library), those
+  frames show no locals. Values of register variables in upper frames are read-only. Only callee-saved
+  registers (R4–R11, D8–D15) are known there.
 - **Breakpoint conditions, hit counts and log points** are evaluated by the extension. The core halts briefly at
   each hit and resumes when the condition is false. This changes timing, unlike a hardware comparator.
 - **Data breakpoints** use the R5F hardware watchpoints (normally 8 per core). The debug server's property names
@@ -70,6 +73,22 @@ extension and would be a separate decision.
   by core with skew in the µs to ms range. *Unverified on hardware.* **Cross-trigger** (global breakpoint) uses
   the debug server's global-breakpoint setting.
 - Only one AM243x debug connection at a time, because there is one debug server per VS Code window.
+
+## FreeRTOS awareness
+- Supported: FreeRTOS V10/V11, **single-core** kernel per R5F (the MCU+ SDK setup: each core runs its own
+  kernel). SMP FreeRTOS (`pxCurrentTCBs[]`) is not supported.
+- The kernel is found through the debug info (`pxCurrentTCB`, `pxReadyTasksLists`, the TCB and list types). A
+  kernel built without debug info is not detected.
+- Blocked/ready tasks are unwound from the context the port saved on the task's stack. The layout is the one of
+  the FreeRTOS ARM_CR5 port (`ulPortTaskHasFPUContext`, `[FPSCR, D0–D15]`, `ulCriticalNesting`, R0–R12, LR, PC,
+  SPSR). *Unverified on hardware with TI's MCU+ SDK port (`portable/TI_ARM_CLANG/ARM_CR5F`).* If task call stacks
+  look wrong, please report it with the SDK version.
+- Stack usage "max" relies on the 0xA5 stack fill (`configCHECK_FOR_STACK_OVERFLOW` > 1 or
+  `tskSET_NEW_STACKS_TO_KNOWN_VALUE`). The stack size needs `pxEndOfStack` (`configRECORD_STACK_HIGH_ADDRESS`).
+- CPU load needs `configGENERATE_RUN_TIME_STATS`. It is the share of the run-time counter increments between two
+  refreshes.
+- While a core runs, the Call Stack shows one thread for the core; the RTOS Tasks view is the live view. A task
+  list read while running can briefly be inconsistent, because the kernel changes it during the read.
 
 ## Peripherals view
 - Register definitions come from the debug server's register database (the targetdb that CCS uses) or from an

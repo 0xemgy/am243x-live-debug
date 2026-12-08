@@ -13,7 +13,7 @@ export interface VarNode extends EvalValue {
 
 export type Container =
   | { kind: "node"; node: VarNode }
-  | { kind: "lazy"; load: () => Promise<DebugProtocol.Variable[]> };
+  | { kind: "lazy"; load: () => Promise<DebugProtocol.Variable[]> | DebugProtocol.Variable[]; frameId?: number };
 
 const CHUNK = 100;
 const MAX_SUMMARY_BYTES = 4096;

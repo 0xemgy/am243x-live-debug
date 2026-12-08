@@ -25,8 +25,12 @@ EOF
   clang --target=armv7r-none-eabihf -mcpu=cortex-r5 -mfpu=vfpv3-d16 -mfloat-abi=hard -marm \
     -g -gdwarf-4 -O0 -ffreestanding -nostdlib -fno-builtin -DCORE_ID=$core \
     -fdebug-prefix-map="$here/src"=/am243x-demo/src -c "$here/src/app.c" -o "$out/app$core.o"
-  ld.lld -T "$out/link$core.ld" "$out/app$core.o" -o "$out/core$core.out"
-  rm -f "$out/app$core.o" "$out/link$core.ld"
+  # FreeRTOS-shaped kernel data (linked after app.o so app's addresses do not move)
+  clang --target=armv7r-none-eabihf -mcpu=cortex-r5 -mfpu=vfpv3-d16 -mfloat-abi=hard -marm \
+    -g -gdwarf-4 -O0 -ffreestanding -nostdlib -fno-builtin \
+    -fdebug-prefix-map="$here/src"=/am243x-demo/src -c "$here/src/rtos.c" -o "$out/rtos$core.o"
+  ld.lld -T "$out/link$core.ld" "$out/app$core.o" "$out/rtos$core.o" -o "$out/core$core.out"
+  rm -f "$out/app$core.o" "$out/rtos$core.o" "$out/link$core.ld"
 done
 # A DWARF 5 variant to exercise the v5 code paths.
 clang --target=armv7r-none-eabihf -mcpu=cortex-r5 -mfpu=vfpv3-d16 -mfloat-abi=hard -mthumb \

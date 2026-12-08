@@ -27,7 +27,8 @@ Run build, typecheck and `npm test` before every commit; run the webview and int
 - VS Code tree views: never fire `onDidChangeTreeData` more often than every ~300 ms (`REFRESH_MS`): VS Code
   debounces tree refreshes and a faster stream starves the view.
 - The graph palette is fixed (8 categorical colors, light/dark steps); signals never get generated colors.
-- Fixture ELFs are committed; rebuild with `test/fixtures/build.sh` only when `app.c` changes (needs clang/lld).
+- Fixture ELFs are committed; rebuild with `test/fixtures/build.sh` only when `app.c` or `rtos.c` changes
+  (needs clang/lld).
 - Do not put model identifiers or personal data in commits, code or docs.
 
 ## Open decisions (owned by the user, do not decide them)

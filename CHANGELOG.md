@@ -9,4 +9,7 @@ First testable version.
 - Live Watch (non-intrusive through the debug access port), live edit, per-entry rate and format.
 - Live Graph: trigger, cursors, stats, gain/offset, CSV export, recording.
 - Peripherals view from the debug server's register database or SVD, with live refresh and bitfield editing.
+- FreeRTOS awareness: tasks as threads in the Call Stack (unwound from their saved context), live RTOS Tasks
+  view with state, priority, stack usage and CPU load.
+- Locals in all call-stack frames (own `.debug_frame` unwinder, cross-checked with the debug server's stack).
 - Built-in 4-core simulator and demo.

@@ -1,6 +1,6 @@
 // Drives the real VS Code UI (downloaded by the integration test into .vscode-test/) through the
 // simulator demo and saves screenshots. Usage (Linux): xvfb-run -a -s "-screen 0 1600x1000x24" \
-//   node test/ui/screenshot.cjs <out-prefix>   → <out-prefix>-1.png … -3.png
+//   node test/ui/screenshot.cjs <out-prefix>   → <out-prefix>-1.png … -5.png
 const { _electron } = require("playwright");
 const path = require("path");
 const fs = require("fs");
@@ -42,5 +42,21 @@ const os = require("os");
   }
   await win.waitForTimeout(1500);
   await win.screenshot({ path: process.argv[2] + "-3.png" });
+  // RTOS Tasks view (live), then halt and show the tasks as threads in the Call Stack
+  await cmd("RTOS Tasks: Focus on RTOS Tasks View");
+  await win.waitForTimeout(2500);
+  await win.screenshot({ path: process.argv[2] + "-4.png" });
+  await cmd("AM243x: Halt All Cores");
+  await win.waitForTimeout(2500);
+  const sensor = win.locator(`.monaco-list-row[aria-label*="sensor"]`).first();
+  if (await sensor.count()) {
+    await sensor.click();
+    await win.keyboard.press("ArrowRight");
+  }
+  await win.waitForTimeout(1500);
+  const frame = win.locator(`.monaco-list-row[aria-label*="prvSensorTask"]`).first();
+  if (await frame.count()) await frame.click();
+  await win.waitForTimeout(1500);
+  await win.screenshot({ path: process.argv[2] + "-5.png" });
   await app.close();
 })().catch((e) => { console.error(e); process.exit(1); });

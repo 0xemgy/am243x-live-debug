@@ -485,6 +485,20 @@ export function dwarfRegName(n: number): string {
   return `R${n}`;
 }
 
+/** CCS/expression register name → ARM DWARF register number (CPSR → 16, not a DWARF number). */
+export function dwarfRegNumber(name: string): number | undefined {
+  const n = regAlias(name.replace(/^\$/, ""));
+  if (n === "SP") return 13;
+  if (n === "LR") return 14;
+  if (n === "PC") return 15;
+  if (n === "CPSR") return 16;
+  let m = /^R(\d+)$/.exec(n);
+  if (m && +m[1] <= 12) return +m[1];
+  if ((m = /^S(\d+)$/.exec(n)) && +m[1] < 32) return 64 + +m[1];
+  if ((m = /^D(\d+)$/.exec(n)) && +m[1] < 32) return 256 + +m[1];
+  return undefined;
+}
+
 function regAlias(name: string): string {
   const n = name.toUpperCase();
   if (n === "FP") return "R11";

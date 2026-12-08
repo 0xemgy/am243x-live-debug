@@ -42,6 +42,16 @@ The bridge serializes all debug server calls. Between requests it runs:
 target memory/registers. Live watch, hover, Watch, setVariable and the console use it. GEL expressions can be
 evaluated by the debug server with `gel <expr>`.
 
+## Call stacks and RTOS
+- `src/dwarf/cfi.ts` parses `.debug_frame` and unwinds ARM frames (CFA rules, callee-saved registers, return
+  address in LR). `CoreDebugSession` takes the frame list from the debug server and attaches the unwound register
+  sets where the two agree, so upper frames get locals (`LocContext` with registers and CFA per frame).
+- `src/rtos/freertos.ts` finds FreeRTOS through the debug info (TCB/list member offsets) and reads a snapshot of
+  all tasks (block-cached reads, also while running through the debug access port) and a task's saved context.
+  In the DAP session, a halted core reports one thread per task: thread 1 is the core's current context, other
+  tasks keep a stable thread id per TCB. Their stacks are unwound from the saved context with the same CFI
+  unwinder. `src/ext/rtosView.ts` is the live *RTOS Tasks* view.
+
 ## Live watch
 `src/live/liveWatch.ts` resolves each expression once to (address, size, type), merges all entries into word-
 aligned blocks (per rate divider), and programs the bridge sampler. Each `samples` notification is decoded into
@@ -50,7 +60,9 @@ sample).
 
 ## Simulator
 `src/bridge/sim` implements the same CCS Scripting API surface as the real bridge uses, with 4 cores that walk the
-line table of the fixture ELFs, a firmware model that updates globals, peripherals and failure modes. The bridge
+line table of the fixture ELFs, a firmware model that updates globals, peripherals and failure modes. For
+FreeRTOS, `rtosModel.ts` writes saved task contexts and CFI-consistent frames (`frames.ts`) for the fixture's
+blocked tasks (`test/fixtures/src/rtos.c`) and advances the kernel's counters while a core runs. The bridge
 runs it with `--sim`, so the simulator tests exercise the real bridge code.
 
 ## Directory map
@@ -62,10 +74,11 @@ runs it with `--sim`, so the simulator tests exercise the real bridge code.
 | `src/bridge/` | bridge process (`main.ts`), CCS API types, simulator |
 | `src/live/` | live watch engine |
 | `src/ext/` | VS Code views and the graph panel host |
-| `src/dwarf/` | ELF/DWARF parser, value encoding/formatting |
+| `src/dwarf/` | ELF/DWARF parser, CFI unwinder, value encoding/formatting |
+| `src/rtos/` | FreeRTOS awareness (task list, saved contexts) |
 | `src/common/` | protocol, address map, SVD parser |
 | `webview/` | graph webview (HTML + TypeScript) |
-| `test/unit` | node:test suites (parser, target, DAP, live watch) against the simulator |
+| `test/unit` | node:test suites (parser, target, DAP, live watch, RTOS) against the simulator |
 | `test/webview` | Playwright check of the graph webview |
 | `test/integration` | end-to-end run in a real VS Code (`@vscode/test-electron`) |
-| `test/fixtures` | fixture firmware (`app.c`) and its ELFs |
+| `test/fixtures` | fixture firmware (`app.c`, FreeRTOS-shaped `rtos.c`) and its ELFs |

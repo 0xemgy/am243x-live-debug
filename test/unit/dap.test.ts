@@ -148,7 +148,29 @@ test("conditional breakpoint, hit count, logpoint, function and data breakpoints
   assert.equal(fb.breakpoints[0].verified, true);
   await c.req("continue", { threadId: 1 });
   await c.waitEvent("stopped", (e) => e.body.reason === "breakpoint");
-  assert.equal((await c.req("stackTrace", { threadId: 1 })).stackFrames[0].name, "pid_step");
+  const st = await c.req("stackTrace", { threadId: 1 });
+  assert.deepEqual(st.stackFrames.map((f: any) => f.name), ["pid_step", "main"]);
+  // locals of the caller frame (registers recovered by the CFI unwinder)
+  const upper = await c.req("scopes", { frameId: st.stackFrames[1].id });
+  assert.equal(upper.scopes[2].name, "Registers (unwound)");
+  const mainLocals = await c.req("variables", { variablesReference: upper.scopes[0].variablesReference });
+  const loops = mainLocals.variables.find((v: any) => v.name === "local_loops");
+  assert.ok(loops && /^\d+$/.test(loops.value), JSON.stringify(mainLocals.variables));
+
+  // FreeRTOS tasks as threads: the running task is thread 1, the others unwind from their saved context
+  const th = (await c.req("threads")).threads;
+  assert.deepEqual(th.map((t: any) => t.name.split(" · ").slice(0, 2).join(" ")), ["main Running", "sensor Blocked", "comm Suspended", "IDLE Ready"]);
+  const sensor = await c.req("stackTrace", { threadId: th[1].id });
+  assert.deepEqual(sensor.stackFrames.map((f: any) => f.name), ["vPortYield", "vTaskDelay", "prvSensorTask"]);
+  assert.ok(sensor.stackFrames[2].source.path.endsWith("rtos.c"));
+  const ts = await c.req("scopes", { frameId: sensor.stackFrames[2].id });
+  assert.equal(ts.scopes[2].name, "Registers (saved task context)");
+  const tl = await c.req("variables", { variablesReference: ts.scopes[0].variablesReference });
+  assert.ok(tl.variables.some((v: any) => v.name === "ulSamples" && !v.value.startsWith("<")), JSON.stringify(tl.variables));
+  const tpc = await c.req("evaluate", { expression: "$pc", frameId: sensor.stackFrames[0].id, context: "watch" });
+  assert.equal(Number(tpc.result), parseInt(sensor.stackFrames[0].instructionPointerReference, 16));
+  const comm = await c.req("stackTrace", { threadId: th[2].id });
+  assert.deepEqual(comm.stackFrames.map((f: any) => f.name), ["vPortYield", "xQueueReceive", "prvCommTask"]);
   await c.req("setFunctionBreakpoints", { breakpoints: [] });
 
   const info = await c.req("dataBreakpointInfo", { name: "g_motor.speed_rpm" });

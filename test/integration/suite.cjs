@@ -101,10 +101,28 @@ exports.run = async function run() {
   await api.peripherals.readGroup(gtc, false);
   assert.ok(cv.value !== undefined && cv.value !== c1, "GTC counter moves");
 
+  // RTOS Tasks view: live while running (tick count moves), one group per core
+  await api.rtos.refresh();
+  const rtosCores = api.rtos.getChildren();
+  assert.equal(rtosCores.length, 4, JSON.stringify(rtosCores.map((n) => n.kind)));
+  const taskNodes = api.rtos.getChildren(rtosCores[0]);
+  assert.deepEqual(taskNodes.map((n) => n.task && n.task.name), ["main", "IDLE", "sensor", "comm"]);
+  const tick1 = api.rtos.getTreeItem(rtosCores[0]).description;
+  await sleep(300);
+  await api.rtos.refresh([rtosCores[0].core]);
+  assert.notEqual(api.rtos.getTreeItem(rtosCores[0]).description, tick1, "tick moves while running");
+  assert.match(api.rtos.getTreeItem(taskNodes[2]).description, /Blocked · P3 · stack \d+%, max \d+% · CPU/);
+
   // halt all, then stop
   for (const s of cores) stops.set(s.name, []);
   await vscode.commands.executeCommand("am243x.cores.haltAll");
   await waitFor("halt all", () => cores.every((s) => (stops.get(s.name) ?? []).length > 0));
+  // FreeRTOS tasks are threads of the core session
+  const threads = (await cores[0].customRequest("threads")).threads;
+  assert.equal(threads.length, 4, JSON.stringify(threads));
+  const sensorThread = threads.find((t) => t.name.startsWith("sensor"));
+  const sensorStack = await cores[0].customRequest("stackTrace", { threadId: sensorThread.id });
+  assert.deepEqual(sensorStack.stackFrames.map((f) => f.name), ["vPortYield", "vTaskDelay", "prvSensorTask"]);
   await vscode.debug.stopDebugging(cores[0].parentSession);
   await waitFor("disconnected", () => !api.target);
   log("done");

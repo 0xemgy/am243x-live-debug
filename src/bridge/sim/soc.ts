@@ -8,6 +8,9 @@
 import { readFileSync } from "fs";
 import { DwarfInfo, DVar, resolveType } from "../../dwarf/dwarf";
 import { DMember } from "../../dwarf/dwarf";
+import { CallFrameInfo } from "../../dwarf/cfi";
+import { buildFrames, callSite } from "./frames";
+import { initRtosFixture, rtosTick } from "./rtosModel";
 import { encodeScalar, decodeScalar, scalarInfo } from "../../dwarf/values";
 import { defaultTcmMap, localToGlobal, TcmMap } from "../../common/addrmap";
 
@@ -178,10 +181,40 @@ export class SimCore {
     this.checkWatchpoints(addr, data.length, "Write");
   }
 
+  private cfi?: CallFrameInfo;
+  private frameSyncedPc = -1;
+  rtos = false;
+
   loadSymbols(path: string) {
     this.dwarf = DwarfInfo.fromBytes(readFileSync(path));
+    this.cfi = new CallFrameInfo(this.dwarf.elf);
     this.programPath = path;
+    this.frameSyncedPc = -1;
     this.buildTrace();
+  }
+
+  readonly w32 = (addr: number, v: number) => this.soc.w32(localToGlobal(this.tcm, addr), v);
+  readonly r32 = (addr: number) => new DataView(this.soc.mem.read(localToGlobal(this.tcm, addr), 4).buffer).getUint32(0, true);
+
+  /**
+   * Make SP/R11/LR and the stack consistent with the program's CFI for the current pc (a frame of
+   * main, or of a function called from main), so the debugger can unwind the simulated stack.
+   */
+  syncFrame() {
+    const d = this.dwarf;
+    if (!d || !this.cfi?.available || this.frameSyncedPc === this.pc) return;
+    this.frameSyncedPc = this.pc;
+    const main = d.functionByName("main");
+    const fn = this.currentFunction();
+    const chain = [this.pc];
+    if (main && fn && fn !== main) {
+      const ra = callSite(d, main, fn);
+      if (ra !== undefined) chain.push(ra);
+    }
+    const regs = buildFrames(this.cfi, chain, 0x70010000 - this.index * 0x1000, this.w32);
+    this.regs.set("SP", BigInt(regs.get(13)!));
+    this.regs.set("R11", BigInt(regs.get(11)!));
+    if (regs.has(14)) this.regs.set("LR", BigInt(regs.get(14)!));
   }
 
   loadProgram(path: string) {
@@ -190,12 +223,15 @@ export class SimCore {
       if (seg.bytes.length) this.write(seg.addr, seg.bytes);
       if (seg.zeroFill) this.write(seg.addr + seg.bytes.length, new Uint8Array(seg.zeroFill));
     }
+    this.rtos = initRtosFixture(this.dwarf!, this.cfi!, this.w32);
     this.restart();
   }
 
   private buildTrace() {
     const d = this.dwarf!;
-    const funcs = d.functions.filter((f) => f.name !== "_start" && f.high > f.low);
+    // only the CU of main "executes" (the RTOS fixture's tasks are represented by their saved contexts)
+    const mainCu = d.functionByName("main")?.cu;
+    const funcs = d.functions.filter((f) => f.name !== "_start" && f.high > f.low && (!mainCu || f.cu === mainCu));
     funcs.sort((a, b) => (a.name === "main" ? -1 : b.name === "main" ? 1 : a.low - b.low));
     const trace: number[] = [];
     for (const f of funcs) {
@@ -219,6 +255,7 @@ export class SimCore {
     }
     this.regs.set("SP", BigInt(0x70010000 - this.index * 0x1000));
     this.regs.set("R11", this.regs.get("SP")!);
+    this.frameSyncedPc = -1;
   }
 
   reset() {
@@ -372,6 +409,7 @@ export class SimSoc {
         if (core.step()) this.halt(core);
       }
       if (core.running) firmwareModel(core, dt);
+      if (core.running && core.rtos && core.dwarf) rtosTick(core.dwarf, dt, core.r32, core.w32);
     }
   }
 }

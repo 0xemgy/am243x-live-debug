@@ -4,6 +4,7 @@
  * access while running, the DAP session reads the system bus at any time, run(false)
  * returns immediately, values come back as BigInt, etc.
  */
+import { callSite } from "./frames";
 import type { BreakpointProperty, DebugSession, DebuggerScripting, InitScripting, Value } from "../ccsApi";
 import { SIM_PERIPHERALS, SimCore, SimError, SimSoc, CORE_REGS, BANKED_REGS, VFP_REGS, CP15_REGS } from "./soc";
 import { DwarfInfo, resolveType } from "../../dwarf/dwarf";
@@ -166,6 +167,7 @@ function makeSession(soc: SimSoc, name: string, core?: SimCore): DebugSession {
     const c = needCore();
     if (!c.connected) throw new SimError("Target not connected");
     if (c.running) throw new SimError("Target must be halted");
+    c.syncFrame();
     return c;
   };
   const props = new Map<number, { type: number; values: Map<string, boolean | Value> }>();
@@ -371,9 +373,9 @@ function makeSession(soc: SimSoc, name: string, core?: SimCore): DebugSession {
         const fn = d?.findFunction(c.pc);
         const main = d?.functionByName("main");
         if (fn && main && fn !== main) {
-          // synthetic caller frame: a statement in main
-          const callSite = c.trace.find((a) => a >= main.low && a < main.high && a > main.low + 16) ?? main.low;
-          frames.push(frame(callSite));
+          // caller frame: the return address of main's call to this function (as the hardware would show)
+          const ret = callSite(d!, main, fn) ?? c.trace.find((a) => a >= main.low && a < main.high && a > main.low + 16) ?? main.low;
+          frames.push(frame(ret));
         }
         return { frames, reasonUnwindHalted: "" };
       },

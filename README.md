@@ -19,13 +19,23 @@ gets one debug session per core, all under one launch.
 - Source, function, instruction, conditional, hit-count and log point breakpoints, plus **data breakpoints**
   (hardware watchpoints) from the Variables view.
 - Call stack, locals and globals (struct, array, enum, bitfield and pointer), hover, the Watch view, and setting
-  values.
+  values. Locals are shown in **every frame** of the call stack: callee-saved registers are recovered from the
+  program's call frame information (`.debug_frame`).
 - **Disassembly view** (ARM/Thumb, interleaved with source, breakpoints in the disassembly).
 - **Memory view** (VS Code's hex editor). While the core runs, reads go through the debug access port, so
   the view keeps refreshing.
 - **Core registers** (Variables → Registers, and the *Core Registers* view) with bitfields. You can edit them.
 - **Halt All / Run All** (synchronous where the debug server supports it) and **cross-trigger** (global
   breakpoint) groups.
+
+**FreeRTOS task awareness** (detected automatically from the program's debug info)
+- Each task is a **thread** in the Call Stack: the running task is the core's thread, the others are unwound
+  from the context the kernel saved on their stacks. You get their full call stack with locals.
+- **RTOS Tasks** view (panel *R5F Live*): the tasks of every core with state, priority, stack usage (now and
+  maximum from the 0xA5 stack fill) and CPU load (with `configGENERATE_RUN_TIME_STATS`). It refreshes
+  **while the cores run**, through the debug access port.
+
+![FreeRTOS: tasks as threads with their call stacks and locals, live RTOS Tasks view](docs/images/rtos.png)
 
 **Live data while running, without halting**
 - **Live Watch** (panel *R5F Live*). Add any global expression at any time, e.g. `g_motor.pid.kp`,
@@ -118,6 +128,7 @@ Add a `.vscode/launch.json` (IntelliSense offers snippets: type `AM243x`):
 | `sourceMap` | – | `{ "<compile-time prefix>": "<local path>" }` |
 | `svdFile` | – | SVD file for the Peripherals view (otherwise the debug server's register database is used) |
 | `openCcsSideBySide` | `false` | Also start the CCS IDE on the same debug server |
+| `rtos` | `auto` | `auto` = FreeRTOS task awareness when the program contains the kernel; `none` = off |
 | `bridgeLog` | – | Log file of the debugger bridge. Please attach it to bug reports |
 
 ### Settings
@@ -129,17 +140,21 @@ Add a `.vscode/launch.json` (IntelliSense offers snippets: type `AM243x`):
 | `am243x.liveWatch.accessMode` | `dap` | `dap` = non-intrusive; `haltReadResume` = briefly halts the core for cache-coherent reads |
 | `am243x.graph.maxPoints` | 200000 | Samples kept per graph signal |
 | `am243x.memory.runningReads` | `true` | Memory/disassembly views read while the core runs |
+| `am243x.rtos.refreshMs` | 1000 | Refresh period of the RTOS Tasks view while cores run (0 = only on halt) |
 
 ## Using it
 
 - **Call Stack**: one entry per core, under the launch. Select a core to step it. The Core Registers view follows
-  the selected core.
+  the selected core. With FreeRTOS, a halted core lists its tasks as threads (`name · state · prio`). The
+  first one is the task that was running. Expand another task to see where it waits. Its frames show the
+  task's saved registers (Variables → *Registers (saved task context)*) instead of the core's.
 - **R5F Cores** (Run and Debug side bar) shows each core's state and location. It has buttons for halt, run,
   reset and cross-trigger. The debug toolbar has **Halt All / Run All**.
 - **R5F Live** (bottom panel):
   - Live Watch: `+` adds an expression, or right-click a variable in the editor or Variables view and choose
     **Add to Live Watch**. Inline buttons: graph, edit, remove. Right-click for format and rate.
   - Peripherals: the filter icon, refresh, and the pulse icon on a peripheral for live refresh.
+  - RTOS Tasks: hover a task for its TCB, stack range and stack usage in bytes.
 - **Live Graph**: use the graph icon on a live watch entry, or **AM243x: Open Live Graph**.
   - Click sets cursor A, Shift+click sets cursor B. Dragging zooms (the view pauses). Double-click returns to
     live.

@@ -19,7 +19,9 @@ import * as path from "path";
 import { Core, Target } from "../backend/target";
 import { DFunc, DVar, DwarfInfo, LocContext, normPath, resolveType } from "../dwarf/dwarf";
 import { encodeScalar, scalarInfo } from "../dwarf/values";
-import { evaluateExpression, EvalContext, EvalValue, U32 } from "./expr";
+import { CallFrameInfo, RegSet, UnwoundFrame } from "../dwarf/cfi";
+import { FreeRtosAwareness, RtosSnapshot, RtosTask, STATE_LABEL } from "../rtos/freertos";
+import { dwarfRegNumber, evaluateExpression, EvalContext, EvalValue, U32 } from "./expr";
 import { Disassembler } from "./disasm";
 import { MemoryCache } from "./memcache";
 import { hexAddr, VariableRenderer, VarNode } from "./variables";
@@ -42,8 +44,23 @@ interface SourceBp {
 interface FrameInfo {
   pc: number;
   func?: DFunc;
+  /** DAP thread the frame belongs to. */
+  thread: number;
+  /** Innermost frame of its thread. */
   top: boolean;
+  /** The core's real registers are this frame's registers (top frame of the running task). */
+  live: boolean;
+  /** Registers of this frame recovered by unwinding or from a task's saved context. */
+  regs?: RegSet;
+  cfa?: number;
+  /** Status register saved with a task context. */
+  cpsr?: number;
+  /** What CCS reported for this frame (used when the program has no debug info for it). */
+  ccs?: { functionName?: string; sourceLine?: { path: string; line: number; column: number } };
 }
+
+/** Bytes of stack read in one go for unwinding. */
+const STACK_WINDOW = 4096;
 
 export interface CoreSessionOptions {
   target: Target;
@@ -55,6 +72,12 @@ export interface CoreSessionOptions {
   breakpointType?: "auto" | "hardware" | "software";
   /** Allow memory/disassembly reads through the debug access port while the core runs (default true). */
   runningReads?: () => boolean;
+  /** RTOS awareness: "auto" detects FreeRTOS from the program's debug info (default). */
+  rtos?: "auto" | "none";
+}
+
+function taskLabel(t: RtosTask): string {
+  return `${t.name || "?"} · ${STATE_LABEL[t.state]} · prio ${t.priority}`;
 }
 
 let nextDapBpId = 1;
@@ -80,6 +103,13 @@ export class CoreDebugSession extends DebugSession {
   private gotoTargets = new Map<number, number>();
   private regCache?: Map<string, bigint>;
   private disposed = false;
+  private cfiCache?: { dwarf: DwarfInfo; cfi: CallFrameInfo };
+  private rtosCache?: { dwarf: DwarfInfo; rtos?: FreeRtosAwareness };
+  private snap?: Promise<RtosSnapshot | undefined>;
+  /** Stable thread ids per TCB (thread 1 is always the core's current context). */
+  private taskThreadIds = new Map<number, number>();
+  private threadTasks = new Map<number, RtosTask>();
+  private nextThreadId = 2;
 
   constructor(private readonly opts: CoreSessionOptions) {
     super();
@@ -228,6 +258,7 @@ export class CoreDebugSession extends DebugSession {
     this.vars.reset();
     this.frames.clear();
     this.regCache = undefined;
+    this.snap = undefined;
   }
 
   /** Run fn with the core halted, without reporting the temporary halt to the UI. */
@@ -241,9 +272,131 @@ export class CoreDebugSession extends DebugSession {
 
   // ------------------------------------------------------------ run control
 
-  protected threadsRequest(response: DebugProtocol.ThreadsResponse): void {
-    response.body = { threads: [new Thread(THREAD_ID, this.core.name)] };
+  protected async threadsRequest(response: DebugProtocol.ThreadsResponse) {
+    // while the core runs the task list would be stale: one thread for the core (the RTOS Tasks view is live)
+    let threads: DebugProtocol.Thread[] = [new Thread(THREAD_ID, this.core.name)];
+    if (this.core.halted) {
+      const snap = await this.rtosSnapshot().catch(() => undefined);
+      if (snap?.schedulerRunning && snap.tasks.length) {
+        const cur = snap.tasks.find((t) => t.tcb === snap.current);
+        threads = [new Thread(THREAD_ID, cur ? taskLabel(cur) : this.core.name)];
+        this.threadTasks.clear();
+        for (const t of snap.tasks) {
+          if (t.tcb === snap.current) continue;
+          let id = this.taskThreadIds.get(t.tcb);
+          if (id === undefined) this.taskThreadIds.set(t.tcb, (id = this.nextThreadId++));
+          this.threadTasks.set(id, t);
+          threads.push(new Thread(id, taskLabel(t)));
+        }
+      }
+    }
+    response.body = { threads };
     this.sendResponse(response);
+  }
+
+  // ------------------------------------------------------------------ RTOS
+
+  private get rtos(): FreeRtosAwareness | undefined {
+    const d = this.dwarf;
+    if (!d || this.opts.rtos === "none") return undefined;
+    if (this.rtosCache?.dwarf !== d) this.rtosCache = { dwarf: d, rtos: FreeRtosAwareness.detect(d) };
+    return this.rtosCache.rtos;
+  }
+
+  private get cfi(): CallFrameInfo | undefined {
+    const d = this.dwarf;
+    if (!d) return undefined;
+    if (this.cfiCache?.dwarf !== d) this.cfiCache = { dwarf: d, cfi: new CallFrameInfo(d.elf) };
+    return this.cfiCache.cfi.available ? this.cfiCache.cfi : undefined;
+  }
+
+  /** Kernel snapshot for the current halt (cached until the core runs again). */
+  private rtosSnapshot(): Promise<RtosSnapshot | undefined> {
+    const rtos = this.rtos;
+    if (!rtos) return Promise.resolve(undefined);
+    this.snap ??= rtos.snapshot((a, n) => this.mem.read(a, n)).catch((e) => {
+      this.out(`FreeRTOS task list unavailable: ${(e as Error).message}`);
+      return undefined;
+    });
+    return this.snap;
+  }
+
+  /** Synchronous 32-bit reader over a prefetched window of stack memory (for the CFI unwinder). */
+  private async stackReader(sp: number, length = STACK_WINDOW): Promise<(addr: number) => number | undefined> {
+    let buf: Uint8Array | undefined;
+    // the window may run past the end of readable memory: retry with smaller windows
+    for (const len of [length, 1024, 256, 64].filter((l, i) => i === 0 || l < length)) {
+      buf = await this.mem.read(sp, len).catch(() => undefined);
+      if (buf) break;
+    }
+    if (!buf) return () => undefined;
+    const b = buf;
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    return (addr) => (addr >= sp && addr + 4 <= sp + b.length && (addr & 3) === 0 ? dv.getUint32(addr - sp, true) : undefined);
+  }
+
+  private async unwindFrom(regs: RegSet, maxFrames: number, window?: number): Promise<UnwoundFrame[]> {
+    const cfi = this.cfi;
+    const pc = regs.get(15);
+    if (pc === undefined) return [];
+    const sp = regs.get(13);
+    if (!cfi || sp === undefined) return [{ pc, regs }];
+    const read = await this.stackReader(sp, window);
+    const frames = cfi.unwind(regs, read, (a) => !!this.dwarf?.findFunction(a), maxFrames);
+    return frames.length ? frames : [{ pc, regs }];
+  }
+
+  private async liveRegSet(): Promise<RegSet> {
+    const regs: RegSet = new Map();
+    for (let r = 0; r <= 15; r++) {
+      try {
+        regs.set(r, Number(await this.readReg(r === 13 ? "SP" : r === 14 ? "LR" : r === 15 ? "PC" : `R${r}`)));
+      } catch {
+        /* unavailable */
+      }
+    }
+    return regs;
+  }
+
+  /** Frames of the core's current context: CCS's call stack, with registers from our CFI unwinder where they agree. */
+  private async coreFrames(maxFrames: number): Promise<FrameInfo[]> {
+    const live = await this.liveRegSet();
+    let unwound: UnwoundFrame[] = [];
+    try {
+      unwound = await this.unwindFrom(live, maxFrames);
+    } catch (e) {
+      this.out(`unwinding failed: ${(e as Error).message}`);
+    }
+    let raw: { functionName?: string; sourceLine?: { path: string; line: number; column: number }; pc: any }[] = [];
+    try {
+      raw = (await this.target.call<any>(this.core.key, "callstack.fetch", maxFrames)).frames ?? [];
+    } catch (e) {
+      if (!unwound.length) this.out(`callstack unavailable (${(e as Error).message}); showing the current location only`);
+    }
+    const out: FrameInfo[] = [];
+    let agree = true;
+    raw.forEach((f, i) => {
+      const pc = Number(typeof f.pc === "string" ? BigInt(f.pc) : f.pc);
+      const u = unwound[i];
+      agree &&= u?.pc === pc;
+      out.push({ pc, thread: THREAD_ID, top: i === 0, live: i === 0, regs: agree ? u.regs : undefined, cfa: agree ? u.cfa : undefined, ccs: f });
+    });
+    // CCS stopped earlier than the CFI unwinder (or returned nothing): continue with the unwound frames
+    if (agree) for (let i = out.length; i < unwound.length; i++) out.push({ pc: unwound[i].pc, thread: THREAD_ID, top: i === 0, live: i === 0, regs: unwound[i].regs, cfa: unwound[i].cfa });
+    if (!out.length) out.push({ pc: await this.pc(), thread: THREAD_ID, top: true, live: true, regs: live });
+    return out;
+  }
+
+  /** Frames of a task that is not running: from the context the kernel saved on its stack. */
+  private async taskFrames(threadId: number, maxFrames: number): Promise<FrameInfo[]> {
+    const task = this.threadTasks.get(threadId);
+    const rtos = this.rtos;
+    if (!task || !rtos) throw new Error("This task no longer exists; refresh the call stack");
+    const ctx = await rtos.savedContext(task, (a, n) => this.mem.read(a, n));
+    const sp = ctx.regs.get(13)!;
+    const window = task.stackEnd && task.stackEnd > sp ? Math.min(task.stackEnd + 4 - sp, 64 * 1024) : STACK_WINDOW;
+    const unwound = await this.unwindFrom(ctx.regs, maxFrames, window);
+    return unwound.map((u, i) => ({ pc: u.pc, thread: threadId, top: i === 0, live: false, regs: u.regs, cfa: u.cfa, cpsr: i === 0 ? ctx.cpsr : undefined }));
   }
 
   protected async continueRequest(response: DebugProtocol.ContinueResponse) {
@@ -624,22 +777,20 @@ export class CoreDebugSession extends DebugSession {
     }
     const frames: DebugProtocol.StackFrame[] = [];
     try {
-      let raw: { functionName?: string; sourceLine?: { path: string; line: number; column: number }; pc: any }[] = [];
-      try {
-        raw = (await this.target.call<any>(this.core.key, "callstack.fetch", Math.max(1, (args.startFrame ?? 0) + (args.levels || 64)))).frames;
-      } catch (e) {
-        this.out(`callstack unavailable (${(e as Error).message}); showing the current location only`);
-      }
-      if (!raw.length) raw = [{ pc: await this.pc() }];
-      raw.forEach((f, i) => {
-        const pc = Number(typeof f.pc === "string" ? BigInt(f.pc) : f.pc);
-        const func = this.dwarf?.findFunction(pc);
+      const max = Math.max(1, (args.startFrame ?? 0) + (args.levels || 64));
+      const list = args.threadId === THREAD_ID || args.threadId === undefined ? await this.coreFrames(max) : await this.taskFrames(args.threadId, max);
+      list.forEach((fi) => {
+        const pc = fi.pc;
+        // a caller's pc is a return address: its line is the one of the call
+        const func = this.dwarf?.findFunction(fi.top ? pc : pc - 2);
+        fi.func = func;
         const id = this.nextFrameId++;
-        this.frames.set(id, { pc, func, top: i === 0 });
-        const line = this.dwarf?.lineForAddress(pc);
+        this.frames.set(id, fi);
+        const f = fi.ccs ?? {};
+        const line = this.dwarf?.lineForAddress(fi.top ? pc : pc - 2);
         const file = line?.file ?? f.sourceLine?.path;
         const ln = line?.line ?? f.sourceLine?.line ?? 0;
-        const name = f.functionName || func?.name || hexAddr(pc);
+        const name = func?.name || f.functionName || hexAddr(pc);
         const sf = new StackFrame(id, name, file ? this.sourceFor(file) : undefined, ln, (line?.column || f.sourceLine?.column || 1)) as DebugProtocol.StackFrame;
         sf.instructionPointerReference = hexAddr(pc);
         if (!file) sf.presentationHint = "subtle";
@@ -656,32 +807,41 @@ export class CoreDebugSession extends DebugSession {
   }
 
   private async frameContext(frameId: number | undefined): Promise<{ scope?: EvalContext["frameScope"]; frame?: FrameInfo }> {
-    const frame = frameId !== undefined ? this.frames.get(frameId) : [...this.frames.values()].find((f) => f.top);
-    if (!frame || !frame.top || !this.dwarf || !frame.func || !this.core.halted) return { frame };
-    const regs = new Map<number, number>();
-    for (let r = 0; r <= 15; r++) {
-      try {
-        regs.set(r, Number(await this.readReg(r === 13 ? "SP" : r === 14 ? "LR" : r === 15 ? "PC" : `R${r}`)));
-      } catch {
-        /* unavailable */
-      }
-    }
-    const loc: LocContext = {
-      pc: frame.pc,
-      readReg: (n) => regs.get(n),
-    };
+    const frame = frameId !== undefined ? this.frames.get(frameId) : [...this.frames.values()].find((f) => f.live);
+    if (!frame || !this.dwarf || !frame.func || !this.core.halted) return { frame };
+    const regs = frame.live ? await this.liveRegSet() : frame.regs;
+    if (!regs) return { frame };
+    // inside a caller the pc is a return address; scope and location lists need the call's address
+    const pc = frame.top ? frame.pc : frame.pc - 2;
+    const loc: LocContext = { pc, readReg: (n) => regs.get(n), cfa: frame.cfa };
     loc.frameBase = this.dwarf.frameBaseFor(frame.func, loc);
-    const vars = this.dwarf.scopeAt(frame.pc).vars;
+    const vars = this.dwarf.scopeAt(pc).vars;
     return { frame, scope: { vars, loc } };
   }
 
-  private evalCtx(scope?: EvalContext["frameScope"]): EvalContext {
+  /** Registers as seen from a frame: the core's for the live frame, the unwound/saved set otherwise. */
+  private frameRegister(frame: FrameInfo | undefined, name: string): Promise<bigint> {
+    if (!frame || frame.live || !frame.regs) return this.readReg(name);
+    const n = dwarfRegNumber(name);
+    if (n === 16 && frame.cpsr !== undefined) return Promise.resolve(BigInt(frame.cpsr));
+    const v = n === undefined ? undefined : frame.regs.get(n);
+    if (v === undefined) return Promise.reject(new Error(`${name.toUpperCase()} is not known in this frame`));
+    return Promise.resolve(BigInt(v >>> 0));
+  }
+
+  /** Values of register variables of a non-live frame are snapshots: turn them into read-only values. */
+  private async freeze(ev: EvalValue, frame: FrameInfo | undefined): Promise<EvalValue> {
+    if (ev.register === undefined || !frame || frame.live) return ev;
+    return { ...ev, register: undefined, value: await this.frameRegister(frame, ev.register) };
+  }
+
+  private evalCtx(scope?: EvalContext["frameScope"], frame?: FrameInfo): EvalContext {
     return {
       dwarf: this.dwarf,
       pc: undefined,
       frameScope: scope,
       readMemory: (a, n) => this.mem.read(a, n),
-      readRegister: (r) => this.readReg(r),
+      readRegister: (r) => this.frameRegister(frame, r),
       symbolAddress: async (name) => {
         try {
           const v = await this.target.call(this.core.key, "symbols.getAddress", name);
@@ -694,20 +854,20 @@ export class CoreDebugSession extends DebugSession {
   }
 
   async evaluateText(text: string, frameId: number | undefined): Promise<EvalValue> {
-    const { scope } = await this.frameContext(frameId);
-    return evaluateExpression(text, this.evalCtx(scope));
+    const { scope, frame } = await this.frameContext(frameId);
+    return this.freeze(await evaluateExpression(text, this.evalCtx(scope, frame)), frame);
   }
 
   protected async scopesRequest(response: DebugProtocol.ScopesResponse, args: DebugProtocol.ScopesArguments) {
-    const frame = this.frames.get(args.frameId);
     const scopes: DebugProtocol.Scope[] = [];
-    const { scope } = await this.frameContext(args.frameId);
+    const { scope, frame } = await this.frameContext(args.frameId);
     if (frame?.func) {
       const vars: DVar[] = scope?.vars ?? this.dwarf?.scopeAt(frame.pc).vars ?? [];
       const locals = this.vars.add({
         kind: "lazy",
+        frameId: args.frameId,
         load: async () => {
-          if (!scope) return vars.map((v) => ({ name: v.name, value: "<only available in the top frame>", variablesReference: 0 }));
+          if (!scope) return vars.map((v) => ({ name: v.name, value: "<registers of this frame are unknown>", variablesReference: 0 }));
           const out: DebugProtocol.Variable[] = [];
           // inner-most declaration wins
           const seen = new Set<string>();
@@ -715,7 +875,7 @@ export class CoreDebugSession extends DebugSession {
             if (seen.has(v.name)) continue;
             seen.add(v.name);
             try {
-              const ev = await evaluateExpression(v.name, this.evalCtx(scope));
+              const ev = await this.freeze(await evaluateExpression(v.name, this.evalCtx(scope, frame)), frame);
               out.unshift(await this.vars.toVariable({ ...ev, name: v.name }));
             } catch (e) {
               out.unshift({ name: v.name, value: `<${(e as Error).message}>`, variablesReference: 0 });
@@ -740,10 +900,28 @@ export class CoreDebugSession extends DebugSession {
       });
       scopes.push(new Scope(`Globals (${path.basename(cu)})`, statics, true));
     }
-    const regs = this.vars.add({ kind: "lazy", load: () => this.registerGroupVars("") });
-    scopes.push({ ...new Scope("Registers", regs, true), presentationHint: "registers" } as DebugProtocol.Scope);
+    if (frame && !frame.live && frame.regs) {
+      const f = frame;
+      const regs = this.vars.add({ kind: "lazy", load: async () => this.frameRegisterVars(f) });
+      const title = f.thread === THREAD_ID ? "Registers (unwound)" : "Registers (saved task context)";
+      scopes.push({ ...new Scope(title, regs, false), presentationHint: "registers" } as DebugProtocol.Scope);
+    } else {
+      const regs = this.vars.add({ kind: "lazy", load: () => this.registerGroupVars("") });
+      scopes.push({ ...new Scope("Registers", regs, true), presentationHint: "registers" } as DebugProtocol.Scope);
+    }
     response.body = { scopes };
     this.sendResponse(response);
+  }
+
+  private frameRegisterVars(f: FrameInfo): DebugProtocol.Variable[] {
+    const out: DebugProtocol.Variable[] = [];
+    const hex = (v: number) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    const names = (n: number) => (n === 13 ? "SP" : n === 14 ? "LR" : n === 15 ? "PC" : n >= 256 ? `D${n - 256} (low)` : `R${n}`);
+    const keys = [...f.regs!.keys()].sort((a, b) => a - b);
+    for (const n of keys) out.push({ name: names(n), value: hex(f.regs!.get(n)!), variablesReference: 0, presentationHint: { attributes: ["readOnly"] } });
+    if (f.cpsr !== undefined) out.push({ name: "CPSR", value: hex(f.cpsr), variablesReference: 0, presentationHint: { attributes: ["readOnly"] } });
+    if (f.cfa !== undefined) out.push({ name: "CFA", value: hex(f.cfa), variablesReference: 0, presentationHint: { attributes: ["readOnly"] } });
+    return out;
   }
 
   private async registerGroupVars(groupId: string): Promise<DebugProtocol.Variable[]> {
@@ -822,11 +1000,13 @@ export class CoreDebugSession extends DebugSession {
       let node: VarNode | undefined;
       if (c?.kind === "node") node = (await this.vars.childNodes(c.node)).find((n) => n.name === args.name);
       if (!node) {
-        // locals / statics / registers: re-evaluate by name
+        // locals / statics / registers: re-evaluate by name (locals in the frame they were listed for)
+        const frameId = c?.kind === "lazy" ? c.frameId : undefined;
         const regName = args.name.split(" ")[0];
-        if (/^(R\d+|SP|LR|PC|CPSR|SPSR|D\d+|S\d+|FPSCR|FPEXC|CP15_\w+|R1[34]_\w+|SPSR_\w+)$/i.test(regName)) node = { name: args.name, type: U32, register: regName, text: `$${regName}` };
-        else node = { ...(await this.evaluateText(args.name, undefined)), name: args.name };
+        if (frameId === undefined && /^(R\d+|SP|LR|PC|CPSR|SPSR|D\d+|S\d+|FPSCR|FPEXC|CP15_\w+|R1[34]_\w+|SPSR_\w+)$/i.test(regName)) node = { name: args.name, type: U32, register: regName, text: `$${regName}` };
+        else node = { ...(await this.evaluateText(args.name, frameId)), name: args.name };
       }
+      if (node.register === undefined && node.address === undefined) throw new Error("This value belongs to a frame that is not the current one and cannot be changed");
       await this.assign(node, args.value);
       this.regCache = undefined;
       const v = await this.vars.toVariable(node);
