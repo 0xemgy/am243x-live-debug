@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{cspSource}} data:; style-src {{cspSource}} 'unsafe-inline'; script-src {{cspSource}};">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="{{base}}/vendor/uPlot.min.css">
+<style>
+  :root { --gap: 6px; }
+  html, body { height: 100%; margin: 0; padding: 0; }
+  body { display: flex; flex-direction: column; font-family: var(--vscode-font-family, sans-serif); font-size: var(--vscode-font-size, 13px);
+         color: var(--vscode-foreground, #222); background: var(--vscode-editor-background, #fff); overflow: hidden; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border, #ccc); }
+  .bar .grp { display: flex; align-items: center; gap: 4px; padding-right: 8px; border-right: 1px solid var(--vscode-panel-border, #ccc); }
+  .bar .grp:last-child { border-right: 0; }
+  label { white-space: nowrap; color: var(--vscode-descriptionForeground, #555); }
+  button, select, input { font: inherit; color: var(--vscode-input-foreground, #222); background: var(--vscode-input-background, #fff);
+         border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, #ccc)); border-radius: 2px; padding: 1px 6px; }
+  button { cursor: pointer; background: var(--vscode-button-secondaryBackground, #eee); color: var(--vscode-button-secondaryForeground, #222); }
+  button:hover { background: var(--vscode-button-secondaryHoverBackground, #ddd); }
+  button.on { background: var(--vscode-button-background, #0066b8); color: var(--vscode-button-foreground, #fff); }
+  input[type=number] { width: 6em; }
+  #status { margin-left: auto; color: var(--vscode-descriptionForeground, #555); font-variant-numeric: tabular-nums; }
+  #status .trig { font-weight: 600; }
+  #plotWrap { flex: 1 1 auto; min-height: 120px; position: relative; }
+  #plot { position: absolute; inset: 0; }
+  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 2em;
+           color: var(--vscode-descriptionForeground, #666); pointer-events: none; }
+  #legendWrap { max-height: 40%; overflow: auto; border-top: 1px solid var(--vscode-panel-border, #ccc); }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 2px 8px; text-align: right; white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--vscode-editor-background, #fff); color: var(--vscode-descriptionForeground, #555); font-weight: normal; }
+  th:nth-child(-n+3), td:nth-child(-n+3) { text-align: left; }
+  tr.hidden td { opacity: .45; }
+  .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .x { border: 0; background: transparent; color: var(--vscode-descriptionForeground, #555); padding: 0 4px; }
+  .u-select { background: var(--vscode-editor-selectionBackground, rgba(0,100,200,.15)) !important; opacity: .5; }
+  .hint { color: var(--vscode-descriptionForeground, #666); padding: 2px 8px; font-size: 90%; }
+</style>
+</head>
+<body>
+  <div class="bar" id="toolbar">
+    <div class="grp">
+      <button id="pause" title="Freeze the view (sampling continues). Zoom/drag to inspect.">Pause</button>
+      <label>Window <select id="window" title="Visible time span">
+        <option value="1">1 s</option><option value="2">2 s</option><option value="5">5 s</option><option value="10" selected>10 s</option>
+        <option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option><option value="0">all</option>
+      </select></label>
+      <label>Rate <input id="rate" type="number" min="0.2" max="2000" step="any" title="Sample rate of the plotted signals (Hz)"> Hz</label>
+    </div>
+    <div class="grp">
+      <label>Y <select id="ymode"><option value="auto">auto</option><option value="manual">manual</option></select></label>
+      <input id="ymin" type="number" step="any" placeholder="min" title="Y minimum (left axis)">
+      <input id="ymax" type="number" step="any" placeholder="max" title="Y maximum (left axis)">
+    </div>
+    <div class="grp" title="Scope-style trigger">
+      <label>Trigger <select id="tmode"><option value="off">off</option><option value="auto">auto</option><option value="normal">normal</option><option value="single">single</option></select></label>
+      <select id="tsrc" title="Trigger source"></select>
+      <select id="tedge" title="Edge"><option value="rising">↑ rising</option><option value="falling">↓ falling</option><option value="both">↕ both</option></select>
+      <input id="tlevel" type="number" step="any" value="0" title="Trigger level">
+      <label>pre <input id="tpos" type="number" min="0" max="100" value="50" style="width:4em" title="Pre-trigger part of the window (%)">%</label>
+    </div>
+    <div class="grp">
+      <button id="clearCur" title="Clear cursors A/B">Clear A/B</button>
+      <button id="csvVis" title="Export the visible range as CSV">CSV view</button>
+      <button id="csvAll" title="Export all buffered samples as CSV">CSV all</button>
+      <button id="record" title="Stream all samples of these signals to a CSV file">● Record</button>
+      <button id="clear" title="Discard buffered samples">Clear</button>
+    </div>
+    <span id="status"></span>
+  </div>
+  <div id="plotWrap"><div id="plot"></div><div id="empty">No signals yet.<br>Add scalar entries from the Live Watch view (graph icon) or right-click a variable → “Add to Live Graph”.</div></div>
+  <div class="hint">Click: cursor A · Shift+click: cursor B · drag: zoom (pauses) · double-click: back to live</div>
+  <div id="legendWrap"><table id="legend"></table></div>
+  <script src="{{base}}/graph.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+**
+!dist/**
+!media/**
+!package.json
+!README.md
+!CHANGELOG.md
+!docs/LIMITATIONS.md
+!docs/TESTING.md
+!docs/images/demo.png
+!LICENSE
