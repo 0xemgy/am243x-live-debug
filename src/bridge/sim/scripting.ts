@@ -66,6 +66,13 @@ function memWrite(ctx: Ctx, addr: number, data: Uint8Array) {
 
 function evaluate(ctx: Ctx, expr: string): Value | undefined {
   const core = ctx.core;
+  // simulator only: SimFault(dataAbort|prefetchAbort|undefined[, address[, fsr]]) makes the core take that exception at its next step
+  const sf = /^\s*SimFault\(\s*(dataAbort|prefetchAbort|undefined)\s*(?:,\s*(0x[0-9a-f]+|\d+)\s*)?(?:,\s*(0x[0-9a-f]+|\d+)\s*)?\)\s*$/i.exec(expr);
+  if (sf && core) {
+    const kind = sf[1] as "dataAbort" | "prefetchAbort" | "undefined";
+    core.pendingFault = { kind, address: sf[2] ? Number(sf[2]) : 0, fsr: sf[3] ? Number(sf[3]) : kind === "dataAbort" ? 0x80d : 0x00d };
+    return 0n;
+  }
   const tokens = expr.match(/0x[0-9a-fA-F]+|\d+\.\d*|\d+|[A-Za-z_]\w*|::|[&*+\-()]/g) ?? [];
   let i = 0;
   const peek = () => tokens[i];

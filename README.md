@@ -18,6 +18,11 @@ gets one debug session per core, all under one launch.
 - **Run to Cursor** and **Jump to Cursor** (set next statement).
 - Source, function, instruction, conditional, hit-count and log point breakpoints, plus **data breakpoints**
   (hardware watchpoints) from the Variables view.
+- **Exceptions**: Data Abort, Prefetch Abort and Undefined Instruction halt the core on their vector (Breakpoints
+  view, on by default). The stop shows the cause decoded from DFSR/IFSR (alignment, MPU permission, background,
+  bus error …), the faulting address (DFAR/IFAR), read or write, and the faulting instruction. The call stack
+  continues below the vector with the **interrupted code**, with its locals. `.fault` in the debug console
+  prints the analysis.
 - Call stack, locals and globals (struct, array, enum, bitfield and pointer), hover, the Watch view, and setting
   values. Locals are shown in **every frame** of the call stack: callee-saved registers are recovered from the
   program's call frame information (`.debug_frame`).
@@ -161,7 +166,7 @@ Add a `.vscode/launch.json` (IntelliSense offers snippets: type `AM243x`):
   - Click sets cursor A, Shift+click sets cursor B. Dragging zooms (the view pauses). Double-click returns to
     live.
 - **Debug Console**: C expressions in the context of the selected core and frame, plus commands (`help`):
-  `gel <expr>`, `.mem <addr> [n]`, `.reset [type]`, `.resets`, `.restart`, `.script <file>`, `.flush`,
+  `gel <expr>`, `.mem <addr> [n]`, `.reset [type]`, `.resets`, `.restart`, `.script <file>`, `.flush`, `.fault`,
   `.hex on|off`.
 
 ## Limitations

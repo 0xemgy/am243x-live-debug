@@ -52,6 +52,13 @@ evaluated by the debug server with `gel <expr>`.
   tasks keep a stable thread id per TCB. Their stacks are unwound from the saved context with the same CFI
   unwinder. `src/ext/rtosView.ts` is the live *RTOS Tasks* view.
 
+## Exceptions
+`src/debug/fault.ts` decodes an exception from the banked LR/SPSR of the exception mode and DFSR/DFAR or
+IFSR/IFAR (Cortex-R5 encodings). `CoreDebugSession` puts breakpoints on the vectors for the enabled exception
+filters. When the core halts on one, it builds the interrupted code's register set (R0–R12 as they are, SP/LR
+from the interrupted mode's bank, PC = faulting instruction) and unwinds it with the CFI unwinder. The call
+stack is the vector frame followed by those frames.
+
 ## Live watch
 `src/live/liveWatch.ts` resolves each expression once to (address, size, type), merges all entries into word-
 aligned blocks (per rate divider), and programs the bridge sampler. Each `samples` notification is decoded into
@@ -62,7 +69,10 @@ sample).
 `src/bridge/sim` implements the same CCS Scripting API surface as the real bridge uses, with 4 cores that walk the
 line table of the fixture ELFs, a firmware model that updates globals, peripherals and failure modes. For
 FreeRTOS, `rtosModel.ts` writes saved task contexts and CFI-consistent frames (`frames.ts`) for the fixture's
-blocked tasks (`test/fixtures/src/rtos.c`) and advances the kernel's counters while a core runs. The bridge
+blocked tasks (`test/fixtures/src/rtos.c`) and advances the kernel's counters while a core runs. The
+simulator-only GEL function `SimFault(dataAbort|prefetchAbort|undefined[, address[, fsr]])` makes a core take
+that exception at its next step (banked LR/SPSR, mode switch, DFSR/DFAR or IFSR/IFAR, jump to the vector), for
+the exception tests. The bridge
 runs it with `--sim`, so the simulator tests exercise the real bridge code.
 
 ## Directory map

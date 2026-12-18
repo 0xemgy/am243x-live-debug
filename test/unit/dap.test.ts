@@ -240,3 +240,55 @@ test("breakpoint modes: hardware/software per breakpoint, hardware budget per co
   await c.req("setDataBreakpoints", { breakpoints: [] });
   assert.equal(core.hwWatchpoints.size, 0);
 });
+test("exceptions: halt on the vector, fault analysis, call stack of the faulting code", async () => {
+  const core = target.cores[0];
+  const filters = caps.exceptionBreakpointFilters.map((f: any) => f.filter);
+  assert.deepEqual(filters, ["dataAbort", "prefetchAbort", "undefined"]);
+  assert.ok(caps.exceptionBreakpointFilters.every((f: any) => f.default === true));
+  const r = await c.req("setExceptionBreakpoints", { filters });
+  assert.deepEqual(r.breakpoints.map((b: any) => b.verified), [true, true, true]);
+  assert.match(r.breakpoints[0].message, /Data Abort vector 0x00000010 \(software breakpoint\)/);
+
+  // data abort on the next instruction: an unaligned write to 0xDEADBEE0
+  c.clearEvents();
+  const before = Number((await c.req("evaluate", { expression: "$pc", context: "watch" })).result);
+  await target.evaluate(core, "SimFault(dataAbort, 0xDEADBEE0, 0x801)");
+  await c.req("stepIn", { threadId: 1, granularity: "instruction" });
+  const stop = await c.waitEvent("stopped", (e) => e.body.reason === "exception");
+  assert.equal(stop.body.text, "Data Abort");
+  assert.equal(stop.body.description, "Data Abort: Alignment fault (write at 0xDEADBEE0)");
+  const info = await c.req("exceptionInfo", { threadId: 1 });
+  assert.equal(info.exceptionId, "Data Abort");
+  assert.match(info.description, /DFSR = 0x00000801: Alignment fault, on write/);
+  assert.match(info.description, new RegExp(`Faulting instruction: 0x${before.toString(16).toUpperCase().padStart(8, "0")} in SYS mode`));
+
+  const st = await c.req("stackTrace", { threadId: 1 });
+  assert.equal(st.stackFrames[0].name, "Data Abort vector");
+  assert.equal(parseInt(st.stackFrames[0].instructionPointerReference, 16), 0x10);
+  const faulting = st.stackFrames[1];
+  assert.match(faulting.name, /⚡ Data Abort$/);
+  assert.equal(parseInt(faulting.instructionPointerReference, 16), before);
+  assert.ok(faulting.source?.path.endsWith("app.c"), JSON.stringify(faulting));
+  const sc = await c.req("scopes", { frameId: faulting.id });
+  assert.equal(sc.scopes[0].name, "Locals");
+  assert.ok(sc.scopes.some((s: any) => s.name === "Registers (at the fault)"));
+  const fr = await c.req("variables", { variablesReference: sc.scopes.find((s: any) => s.name === "Registers (at the fault)").variablesReference });
+  assert.equal(parseInt(fr.variables.find((v: any) => v.name === "PC").value, 16), before);
+  const con = await c.req("evaluate", { expression: ".fault", context: "repl" });
+  assert.match(con.result, /^Data Abort: Alignment fault/);
+
+  // undefined instruction while running
+  await target.restart(core);
+  c.clearEvents();
+  await c.req("continue", { threadId: 1 });
+  await target.evaluate(core, "SimFault(undefined)");
+  const u = await c.waitEvent("stopped", (e) => e.body.reason === "exception");
+  assert.equal(u.body.text, "Undefined Instruction");
+  const ust = await c.req("stackTrace", { threadId: 1 });
+  assert.equal(parseInt(ust.stackFrames[0].instructionPointerReference, 16), 0x04);
+  assert.match(ust.stackFrames[1].name, /⚡ Undefined Instruction$/);
+
+  // filters off: the vector breakpoints are removed
+  await c.req("setExceptionBreakpoints", { filters: [] });
+  await target.restart(core);
+});

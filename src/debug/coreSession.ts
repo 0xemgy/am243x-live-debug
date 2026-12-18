@@ -24,6 +24,7 @@ import { FreeRtosAwareness, RtosSnapshot, RtosTask, STATE_LABEL } from "../rtos/
 import { dwarfRegNumber, evaluateExpression, EvalContext, EvalValue, U32 } from "./expr";
 import { Disassembler } from "./disasm";
 import { MemoryCache } from "./memcache";
+import { analyzeFault, bankOf, FAULT_LABEL, FAULT_MODE, FAULT_REGISTER_NAMES, FaultKind, FaultReport, VECTOR_OFFSET, vectorBase } from "./fault";
 import { hexAddr, VariableRenderer, VarNode } from "./variables";
 
 const THREAD_ID = 1;
@@ -59,6 +60,9 @@ interface FrameInfo {
   cfa?: number;
   /** Status register saved with a task context. */
   cpsr?: number;
+  /** Frame name override (exception vector) or suffix (faulting frame). */
+  name?: string;
+  suffix?: string;
   /** What CCS reported for this frame (used when the program has no debug info for it). */
   ccs?: { functionName?: string; sourceLine?: { path: string; line: number; column: number } };
 }
@@ -101,6 +105,10 @@ export class CoreDebugSession extends DebugSession {
   private funcBps: SourceBp[] = [];
   private instrBps: SourceBp[] = [];
   private dataBps: { id: number; ccsId: number; address: number; size: number; access: string }[] = [];
+  /** Breakpoints on the exception vectors (exception filters). */
+  private excBps: { kind: FaultKind; address: number; ccsId: number }[] = [];
+  /** The core is halted on an exception vector: analysis and the interrupted code's registers. */
+  private fault?: { report: FaultReport; regs: RegSet; vectorPc: number };
   private quiet = 0;
   private stateListener: (core: Core, halted: boolean) => void;
   private logListener: (l: { level: string; message: string }) => void;
@@ -164,6 +172,13 @@ export class CoreDebugSession extends DebugSession {
       supportsDelayedStackTraceLoading: false,
       supportsLoadedSourcesRequest: true,
       supportsClipboardContext: true,
+      supportsExceptionInfoRequest: true,
+      exceptionBreakpointFilters: (["dataAbort", "prefetchAbort", "undefined"] as FaultKind[]).map((k) => ({
+        filter: k,
+        label: FAULT_LABEL[k],
+        description: `Halt on the ${FAULT_LABEL[k]} vector and show which instruction faulted and why`,
+        default: true,
+      })),
       breakpointModes: [
         { mode: "hardware", label: "Hardware", description: "Hardware breakpoint: works in flash/ROM, uses one of the core's 8 comparators", appliesTo: ["source", "instruction"] },
         { mode: "software", label: "Software", description: "Software breakpoint: code in RAM only, no limit", appliesTo: ["source", "instruction"] },
@@ -212,7 +227,7 @@ export class CoreDebugSession extends DebugSession {
     this.target.off("log", this.logListener);
     this.target.off("restarted", this.restartedListener);
     // remove our breakpoints so the core keeps running freely after detaching
-    const ids = [...[...this.sourceBps.values()].flat(), ...this.funcBps, ...this.instrBps].flatMap((b) => b.ccsIds);
+    const ids = [...[...this.sourceBps.values()].flat(), ...this.funcBps, ...this.instrBps].flatMap((b) => b.ccsIds).concat(this.excBps.map((e) => e.ccsId));
     for (const id of [...ids, ...this.dataBps.map((d) => d.ccsId)]) await this.removeCcsBp(id).catch(() => undefined);
   }
 
@@ -242,7 +257,13 @@ export class CoreDebugSession extends DebugSession {
       } catch {
         /* ignore */
       }
+      const exc = pc === undefined ? undefined : this.excBps.find((e) => e.address === pc);
       const hit = pc === undefined ? [] : this.breakpointsAt(pc);
+      if (exc) {
+        const report = await this.enterFault(exc.kind, pc!);
+        this.sendStopped("exception", report.title, undefined, FAULT_LABEL[exc.kind]);
+        return;
+      }
       if (hit.length) {
         const decision = await this.evaluateBreakpointHit(hit);
         if (decision === "continue") {
@@ -261,8 +282,8 @@ export class CoreDebugSession extends DebugSession {
     this.sendStopped(reason, description, hitIds);
   }
 
-  private sendStopped(reason: string, description?: string, hitBreakpointIds?: number[]) {
-    const e = new StoppedEvent(reason, THREAD_ID) as DebugProtocol.StoppedEvent;
+  private sendStopped(reason: string, description?: string, hitBreakpointIds?: number[], text?: string) {
+    const e = new StoppedEvent(reason, THREAD_ID, text) as DebugProtocol.StoppedEvent;
     e.body.allThreadsStopped = true;
     if (description) e.body.description = description;
     if (hitBreakpointIds) e.body.hitBreakpointIds = hitBreakpointIds;
@@ -275,6 +296,7 @@ export class CoreDebugSession extends DebugSession {
     this.frames.clear();
     this.regCache = undefined;
     this.snap = undefined;
+    this.fault = undefined;
   }
 
   /** Run fn with the core halted, without reporting the temporary halt to the UI. */
@@ -376,6 +398,7 @@ export class CoreDebugSession extends DebugSession {
 
   /** Frames of the core's current context: CCS's call stack, with registers from our CFI unwinder where they agree. */
   private async coreFrames(maxFrames: number): Promise<FrameInfo[]> {
+    if (this.fault) return this.faultFrames(this.fault, maxFrames);
     const live = await this.liveRegSet();
     let unwound: UnwoundFrame[] = [];
     try {
@@ -456,6 +479,13 @@ export class CoreDebugSession extends DebugSession {
     this.invalidateCaches();
     if (this.core.halted) {
       const pc = await this.pc().catch(() => undefined);
+      const exc = pc === undefined ? undefined : this.excBps.find((e) => e.address === pc);
+      if (exc) {
+        const report = await this.enterFault(exc.kind, pc!);
+        this.sendStopped("exception", report.title, undefined, FAULT_LABEL[exc.kind]);
+        this.opts.onStateChange?.(this.core, true);
+        return;
+      }
       const hit = pc !== undefined ? this.breakpointsAt(pc) : [];
       this.sendStopped(hit.length ? "breakpoint" : "step", undefined, hit.length ? hit.map((b) => b.dapId) : undefined);
       this.opts.onStateChange?.(this.core, true);
@@ -527,6 +557,127 @@ export class CoreDebugSession extends DebugSession {
     } catch (e) {
       this.sendErrorResponse(response, 1, (e as Error).message);
     }
+  }
+
+  // ------------------------------------------------------------ exceptions
+
+  protected async setExceptionBreakPointsRequest(response: DebugProtocol.SetExceptionBreakpointsResponse, args: DebugProtocol.SetExceptionBreakpointsArguments) {
+    for (const e of this.excBps) await this.withHalted(() => this.removeCcsBp(e.ccsId)).catch(() => undefined);
+    this.excBps = [];
+    const kinds = [...(args.filters ?? []), ...(args.filterOptions ?? []).map((o) => o.filterId)].filter((k): k is FaultKind => k in VECTOR_OFFSET);
+    const out: DebugProtocol.Breakpoint[] = [];
+    if (kinds.length) {
+      try {
+        await this.withHalted(async () => {
+          const base = vectorBase(await this.readFirstReg(FAULT_REGISTER_NAMES.sctlr).then((v) => (v === undefined ? undefined : Number(v))));
+          for (const kind of kinds) {
+            const address = base + VECTOR_OFFSET[kind];
+            try {
+              const r = await this.target.addBreakpoint(this.core, address, this.opts.breakpointType ?? "auto");
+              this.excBps.push({ kind, address, ccsId: r.id });
+              out.push({ verified: true, message: `${FAULT_LABEL[kind]} vector ${hexAddr(address)} (${r.kind} breakpoint)` });
+            } catch (e) {
+              out.push({ verified: false, message: `${FAULT_LABEL[kind]}: ${(e as Error).message}` });
+            }
+          }
+        });
+      } catch (e) {
+        this.out(`[${this.core.name}] exception breakpoints not set: ${(e as Error).message}`, "stderr");
+      }
+    }
+    response.body = { breakpoints: out };
+    this.sendResponse(response);
+  }
+
+  protected exceptionInfoRequest(response: DebugProtocol.ExceptionInfoResponse) {
+    const f = this.fault;
+    if (!f) {
+      this.sendErrorResponse(response, 1, "not halted on an exception");
+      return;
+    }
+    response.body = {
+      exceptionId: FAULT_LABEL[f.report.kind],
+      description: f.report.lines.slice(1).join("\n"),
+      breakMode: "always",
+      details: { message: f.report.title, typeName: f.report.status ?? FAULT_LABEL[f.report.kind] },
+    };
+    this.sendResponse(response);
+  }
+
+  private async readFirstReg(names: string[]): Promise<bigint | undefined> {
+    for (const n of names) {
+      try {
+        return await this.target.readRegister(this.core, n);
+      } catch {
+        /* try the next name */
+      }
+    }
+    return undefined;
+  }
+
+  /** Analyse the exception the core is halted on (at its vector) and keep the interrupted context. */
+  private async enterFault(kind: FaultKind, vectorPc: number): Promise<FaultReport> {
+    const bank = FAULT_MODE[kind];
+    const num = (v: bigint | undefined) => (v === undefined ? undefined : Number(v & 0xffffffffn));
+    const lr = num(await this.readFirstReg(FAULT_REGISTER_NAMES.lr(bank)));
+    const spsr = num(await this.readFirstReg(FAULT_REGISTER_NAMES.spsr(bank)));
+    if (lr === undefined || spsr === undefined) {
+      const report: FaultReport = { kind, title: FAULT_LABEL[kind], pc: vectorPc, cpsr: 0, mode: "?", precise: false, lines: [FAULT_LABEL[kind], `LR_${bank}/SPSR_${bank} are not readable: the faulting instruction is unknown.`] };
+      this.out(`[${this.core.name}] ${report.lines.join("\n  ")}`, "stderr");
+      return report;
+    }
+    let fsr: number | undefined;
+    let far: number | undefined;
+    if (kind === "dataAbort") {
+      fsr = num(await this.readFirstReg(FAULT_REGISTER_NAMES.dfsr));
+      far = num(await this.readFirstReg(FAULT_REGISTER_NAMES.dfar));
+    } else if (kind === "prefetchAbort") {
+      fsr = num(await this.readFirstReg(FAULT_REGISTER_NAMES.ifsr));
+      far = num(await this.readFirstReg(FAULT_REGISTER_NAMES.ifar));
+    }
+    let thumbHalfBefore: number | undefined;
+    if (kind === "undefined" && spsr & 0x20) {
+      const b = await this.mem.read(lr - 4, 2).catch(() => undefined);
+      if (b) thumbHalfBefore = b[0] | (b[1] << 8);
+    }
+    const report = analyzeFault({ kind, lr, spsr, fsr, far, thumbHalfBefore });
+    // registers of the interrupted code: R0–R12 are unchanged at the vector, SP/LR are banked
+    const regs = await this.liveRegSet();
+    const ib = bankOf(spsr);
+    if (ib && ib !== bank) {
+      const sp = num(await this.readFirstReg(FAULT_REGISTER_NAMES.sp(ib)));
+      const lrI = num(await this.readFirstReg(FAULT_REGISTER_NAMES.lr(ib)));
+      if (sp !== undefined) regs.set(13, sp);
+      else regs.delete(13);
+      if (lrI !== undefined) regs.set(14, lrI);
+      else regs.delete(14);
+    } else {
+      regs.delete(13);
+      regs.delete(14);
+    }
+    regs.set(15, report.pc);
+    this.fault = { report, regs, vectorPc };
+    const fn = this.dwarf?.findFunction(report.pc);
+    const ln = this.dwarf?.lineForAddress(report.pc);
+    const where = fn ? ` in ${fn.name}()${ln ? ` at ${path.basename(ln.file)}:${ln.line}` : ""}` : "";
+    this.out(`[${this.core.name}] ${report.lines[0]}${where}\n  ${report.lines.slice(1).join("\n  ")}`, "stderr");
+    return report;
+  }
+
+  /** Call stack while halted on an exception: the vector, then the interrupted code. */
+  private async faultFrames(f: NonNullable<CoreDebugSession["fault"]>, maxFrames: number): Promise<FrameInfo[]> {
+    const out: FrameInfo[] = [{ pc: f.vectorPc, thread: THREAD_ID, top: true, live: true, name: `${FAULT_LABEL[f.report.kind]} vector` }];
+    let unwound: UnwoundFrame[] = [];
+    try {
+      unwound = f.regs.has(13) ? await this.unwindFrom(f.regs, maxFrames - 1) : [{ pc: f.report.pc, regs: f.regs }];
+    } catch (e) {
+      this.out(`unwinding the faulting code failed: ${(e as Error).message}`);
+      unwound = [{ pc: f.report.pc, regs: f.regs }];
+    }
+    unwound.forEach((u, i) =>
+      out.push({ pc: u.pc, thread: THREAD_ID, top: i === 0, live: false, regs: u.regs, cfa: u.cfa, cpsr: i === 0 ? f.report.cpsr : undefined, suffix: i === 0 ? `⚡ ${FAULT_LABEL[f.report.kind]}` : undefined }),
+    );
+    return out;
   }
 
   // ------------------------------------------------------------ breakpoints
@@ -815,7 +966,7 @@ export class CoreDebugSession extends DebugSession {
         const line = this.dwarf?.lineForAddress(fi.top ? pc : pc - 2);
         const file = line?.file ?? f.sourceLine?.path;
         const ln = line?.line ?? f.sourceLine?.line ?? 0;
-        const name = func?.name || f.functionName || hexAddr(pc);
+        const name = fi.name ?? `${func?.name || f.functionName || hexAddr(pc)}${fi.suffix ? ` ${fi.suffix}` : ""}`;
         const sf = new StackFrame(id, name, file ? this.sourceFor(file) : undefined, ln, (line?.column || f.sourceLine?.column || 1)) as DebugProtocol.StackFrame;
         sf.instructionPointerReference = hexAddr(pc);
         if (!file) sf.presentationHint = "subtle";
@@ -928,7 +1079,7 @@ export class CoreDebugSession extends DebugSession {
     if (frame && !frame.live && frame.regs) {
       const f = frame;
       const regs = this.vars.add({ kind: "lazy", load: async () => this.frameRegisterVars(f) });
-      const title = f.thread === THREAD_ID ? "Registers (unwound)" : "Registers (saved task context)";
+      const title = f.thread !== THREAD_ID ? "Registers (saved task context)" : f.suffix ? "Registers (at the fault)" : "Registers (unwound)";
       scopes.push({ ...new Scope(title, regs, false), presentationHint: "registers" } as DebugProtocol.Scope);
     } else {
       const regs = this.vars.add({ kind: "lazy", load: () => this.registerGroupVars("") });
@@ -1107,6 +1258,7 @@ export class CoreDebugSession extends DebugSession {
           ".restart         restart this core's program without reset (PC = entry, then runTo)",
           ".script <file>   run a CCS Scripting file: module.exports = (ds, sessions, require) => …",
           ".flush           write back and invalidate R5F caches (makes DAP reads coherent)",
+          ".fault           analyse the current/last exception (DFSR/DFAR, IFSR/IFAR, faulting instruction)",
         ].join("\n");
       case "gel": {
         const r = await this.target.evaluate(this.core, arg);
@@ -1139,6 +1291,16 @@ export class CoreDebugSession extends DebugSession {
         await this.target.restart(this.core);
         this.reportRestart();
         return "restarted";
+      case ".fault": {
+        if (this.fault) return this.fault.report.lines.join("\n");
+        if (!this.core.halted) return `${this.core.name} is running`;
+        const mode = Number((await this.readReg("CPSR")) & 0x1fn);
+        const kind: FaultKind | undefined = mode === 0x17 ? "dataAbort" : mode === 0x1b ? "undefined" : undefined;
+        if (!kind) return "Not in Abort or Undefined mode: no exception context. (Exceptions are caught on their vectors: Breakpoints view → Data Abort / Prefetch Abort / Undefined Instruction.)";
+        await this.enterFault(kind, await this.pc());
+        this.fault = undefined;
+        return "Caution: the core is already inside the handler, so LR/SPSR and R0–R12 may have changed since the exception. In Abort mode this assumes a data abort; check IFSR/IFAR in the Registers view for a prefetch abort.";
+      }
       case ".script": {
         const r = await this.target.runScript(arg);
         return `script returned ${JSON.stringify(r)}`;

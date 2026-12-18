@@ -20,4 +20,5 @@
 | D17 | Where are core groups defined? | closed | In launch.json |
 | D18 | Rerun initScript after a system reset (restart)? | closed | Yes, always (a system reset undoes the SoC init) |
 | D19 | Where is the hardware breakpoint/watchpoint budget shown? | closed | R5F Cores view: in the row once any is in use, always in the tooltip |
+| D20 | Exception filters on by default? | closed | Yes, all three (Data Abort, Prefetch Abort, Undefined Instruction) |
 | D15 | LICENSE deleted in working tree | closed | Not intentional; LICENSE restored, stays in the repo |

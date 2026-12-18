@@ -73,6 +73,15 @@ extension and would be a separate decision.
   comparators (e.g. while stepping in flash) is not counted. *Unverified on hardware:* the number of
   comparators the debug server makes available, and whether it silently turns a software breakpoint in flash
   into a hardware one (the count is then too low).
+- **Exceptions** are caught with breakpoints on the exception vectors (0x04, 0x0C, 0x10 at 0x00000000, or at
+  0xFFFF0000 when SCTLR.V is set), not with the debug unit's vector catch. With the vectors in ATCM they are
+  software breakpoints. With high vectors (ROM) the software breakpoint fails and each filter uses one hardware
+  breakpoint. If the program rewrites its vector table at runtime, the software breakpoints are overwritten.
+  The analysis assumes the core halted on the vector before the handler ran: R0–R12 are the interrupted code's,
+  SP/LR come from the banked registers of the interrupted mode. An abort taken in FIQ mode shows the User R8–R12.
+  *Unverified on hardware:* the debug server's names of the banked and fault registers (tried in order:
+  `R14_ABT`/`LR_ABT`, `SPSR_ABT`, `CP15_DATA_FAULT_STATUS`/`DFSR`, `CP15_DATA_FAULT_ADDRESS`/`DFAR`, the IFSR/IFAR
+  equivalents, `CP15_SYSTEM_CONTROL`/`SCTLR`), and whether the vector breakpoints survive a reload.
 - **Data breakpoints** use the R5F hardware watchpoints (normally 8 per core). The debug server's property names
   for watchpoints are discovered at runtime. *Unverified on hardware.* If setting one fails, the bridge log lists
   the properties the debug server offers. Please attach it to an issue.

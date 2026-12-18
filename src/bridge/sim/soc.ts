@@ -118,7 +118,7 @@ export const CORE_REGS = [
 ];
 export const BANKED_REGS = ["R13_USR", "R14_USR", "R13_SVC", "R14_SVC", "SPSR_SVC", "R13_IRQ", "R14_IRQ", "SPSR_IRQ", "R13_FIQ", "R14_FIQ", "SPSR_FIQ", "R13_ABT", "R14_ABT", "SPSR_ABT", "R13_UND", "R14_UND", "SPSR_UND"];
 export const VFP_REGS = [...Array.from({ length: 16 }, (_, i) => `D${i}`), "FPSCR", "FPEXC"];
-export const CP15_REGS = ["CP15_SYSTEM_CONTROL", "CP15_AUXILIARY_CONTROL", "CP15_MPU_TYPE", "CP15_MPU_REGION_NUMBER", "CP15_MPU_REGION_BASE", "CP15_MPU_REGION_SIZE", "CP15_MPU_REGION_ACCESS", "CP15_ATCM_REGION", "CP15_BTCM_REGION", "CP15_DATA_FAULT_STATUS", "CP15_DATA_FAULT_ADDRESS"];
+export const CP15_REGS = ["CP15_SYSTEM_CONTROL", "CP15_AUXILIARY_CONTROL", "CP15_MPU_TYPE", "CP15_MPU_REGION_NUMBER", "CP15_MPU_REGION_BASE", "CP15_MPU_REGION_SIZE", "CP15_MPU_REGION_ACCESS", "CP15_ATCM_REGION", "CP15_BTCM_REGION", "CP15_DATA_FAULT_STATUS", "CP15_DATA_FAULT_ADDRESS", "CP15_INSTRUCTION_FAULT_STATUS", "CP15_INSTRUCTION_FAULT_ADDRESS"];
 
 export interface SimBreakpoint {
   id: number;
@@ -144,6 +144,10 @@ export class SimCore {
   simTime = 0;
   stepsPerMs = 2;
   haltReason = "";
+  /** Exception to take at the next step (injected with the simulator's SimFault() GEL function). */
+  pendingFault?: { kind: "dataAbort" | "prefetchAbort" | "undefined"; address: number; fsr: number };
+  /** In an exception handler (models the SDK's endless abort loop): the core no longer advances. */
+  inException = false;
   readonly tcm: TcmMap;
   settings = new Map<string, boolean | number | string>([
     ["AutoRunToLabelOnRestart", true],
@@ -202,7 +206,7 @@ export class SimCore {
    */
   syncFrame() {
     const d = this.dwarf;
-    if (!d || !this.cfi?.available || this.frameSyncedPc === this.pc) return;
+    if (this.inException || !d || !this.cfi?.available || this.frameSyncedPc === this.pc) return;
     this.frameSyncedPc = this.pc;
     const main = d.functionByName("main");
     const fn = this.currentFunction();
@@ -256,11 +260,51 @@ export class SimCore {
     }
     this.regs.set("SP", BigInt(0x70010000 - this.index * 0x1000));
     this.regs.set("R11", this.regs.get("SP")!);
+    this.regs.set("CPSR", 0x600001dfn);
+    this.inException = false;
+    this.pendingFault = undefined;
     this.frameSyncedPc = -1;
+  }
+
+  /** Take an exception like the R5F: bank LR/SPSR, switch mode, set the fault registers, go to the vector. */
+  takeException(f: NonNullable<SimCore["pendingFault"]>): boolean {
+    this.syncFrame(); // SP/LR consistent with the interrupted code's frame
+    const cpsr = Number(this.regs.get("CPSR") ?? 0n);
+    const thumb = (cpsr & 0x20) !== 0;
+    const pc = this.pc;
+    const bankName = (m: number) => ({ 0x10: "USR", 0x1f: "USR", 0x11: "FIQ", 0x12: "IRQ", 0x13: "SVC", 0x17: "ABT", 0x1b: "UND" } as Record<number, string>)[m & 0x1f];
+    const from = bankName(cpsr);
+    if (from) {
+      this.regs.set(`R13_${from}`, this.regs.get("SP") ?? 0n);
+      this.regs.set(`R14_${from}`, this.regs.get("LR") ?? 0n);
+    }
+    const to = f.kind === "undefined" ? "UND" : "ABT";
+    const lr = f.kind === "dataAbort" ? pc + 8 : f.kind === "prefetchAbort" ? pc + 4 : pc + (thumb ? 2 : 4);
+    this.regs.set(`SPSR_${to}`, BigInt(cpsr));
+    this.regs.set(`R14_${to}`, BigInt(lr >>> 0));
+    this.regs.set("LR", BigInt(lr >>> 0));
+    const sp = this.regs.get(`R13_${to}`) || BigInt(0x70020000 - this.index * 0x100);
+    this.regs.set(`R13_${to}`, sp);
+    this.regs.set("SP", sp);
+    this.regs.set("CPSR", BigInt(((cpsr & ~0x3f) | (to === "UND" ? 0x1b : 0x17) | 0x80) >>> 0));
+    if (f.kind === "dataAbort") {
+      this.regs.set("CP15_DATA_FAULT_STATUS", BigInt(f.fsr));
+      this.regs.set("CP15_DATA_FAULT_ADDRESS", BigInt(f.address >>> 0));
+    } else if (f.kind === "prefetchAbort") {
+      this.regs.set("CP15_INSTRUCTION_FAULT_STATUS", BigInt(f.fsr));
+      this.regs.set("CP15_INSTRUCTION_FAULT_ADDRESS", BigInt(f.address >>> 0));
+    }
+    const base = Number(this.regs.get("CP15_SYSTEM_CONTROL") ?? 0n) & (1 << 13) ? 0xffff0000 : 0;
+    this.pc = base + { undefined: 0x04, prefetchAbort: 0x0c, dataAbort: 0x10 }[f.kind];
+    this.inException = true;
+    return this.hitBreakpoint(this.pc);
   }
 
   reset() {
     this.running = false;
+    this.inException = false;
+    this.pendingFault = undefined;
+    this.regs.set("CPSR", 0x600001dfn);
     this.pc = 0;
     this.traceIdx = Math.max(0, this.trace.length - 1);
     for (const r of CORE_REGS) if (r !== "SP" && r !== "CPSR") this.regs.set(r, 0n);
@@ -268,7 +312,12 @@ export class SimCore {
 
   /** Advance one statement. Returns true if a breakpoint at the new PC should halt. */
   step(): boolean {
-    if (!this.trace.length) return false;
+    if (this.pendingFault) {
+      const f = this.pendingFault;
+      this.pendingFault = undefined;
+      return this.takeException(f);
+    }
+    if (this.inException || !this.trace.length) return false;
     this.traceIdx = (this.traceIdx + 1) % this.trace.length;
     this.pc = this.trace[this.traceIdx];
     return this.hitBreakpoint(this.pc);

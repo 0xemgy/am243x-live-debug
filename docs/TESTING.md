@@ -68,13 +68,22 @@ walks through every feature on real hardware. Each failed or awkward step is val
       e.g. for stepping)? **Please note the number.**
 - [ ] 3.11 A software breakpoint (mode *Software*) in flash: does the debug server refuse it, or silently use a
       hardware breakpoint? (In the second case the *HW BP* count is too low.)
+- [ ] 3.12 Exceptions (Breakpoints view: *Data Abort*, *Prefetch Abort*, *Undefined Instruction* are checked by
+      default). Provoke a data abort, e.g. `*(volatile uint32_t *)0xFFFFFFF0 = 1;` or a write to an MPU read-only
+      region. Does the core halt on the vector with *Paused on exception*? Is the description right (cause,
+      address, write)? Does the call stack show the vector, then the faulting function with the right line and
+      locals? **If the registers are not found** (message *LR_ABT/SPSR_ABT are not readable*), please send the
+      register names of the *Core Registers* view (banked and CP15 groups).
+- [ ] 3.13 Undefined instruction, e.g. `__asm volatile (".word 0xE7F000F0");` (ARM) or `.short 0xDE00` (Thumb). Is the
+      faulting line right?
+- [ ] 3.14 Exceptions after Restart (system reset + reload): are the vector breakpoints still active?
 
 ## 4. Data views (halted)
 - [ ] 4.1 Variables: locals, globals of the file, struct/array/enum/bitfield/pointer values. Edit a value.
 - [ ] 4.2 Hover in the editor and the Watch view.
 - [ ] 4.3 Registers scope and *Core Registers* view: R0–R15, CPSR with bitfields, banked, VFP, CP15. Edit R0.
 - [ ] 4.4 Memory view: click the binary icon next to a variable. Edit a byte.
-- [ ] 4.5 Debug console: `help`, `g_x`, `g_x = 5`, `.mem 0x70000000 64`, `gel <expr>`, `.resets`, `.flush`.
+- [ ] 4.5 Debug console: `help`, `g_x`, `g_x = 5`, `.mem 0x70000000 64`, `gel <expr>`, `.resets`, `.flush`, `.fault`.
 
 ## 5. Live (cores running)
 For each of these, the cores keep running. Check that timing-critical code is not disturbed.
