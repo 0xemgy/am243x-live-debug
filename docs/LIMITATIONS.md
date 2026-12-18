@@ -64,6 +64,15 @@ extension and would be a separate decision.
   registers (R4–R11, D8–D15) are known there.
 - **Breakpoint conditions, hit counts and log points** are evaluated by the extension. The core halts briefly at
   each hit and resumes when the condition is false. This changes timing, unlike a hardware comparator.
+- **Breakpoint kind** (`breakpointType`, or per breakpoint *Edit Mode*): `auto` chooses a hardware breakpoint
+  for addresses in the OSPI flash XIP window (0x60000000–0x6FFFFFFF) and a software breakpoint elsewhere,
+  falling back to hardware when the software breakpoint fails. Function breakpoints always use
+  `breakpointType` (VS Code offers modes only for source and instruction breakpoints).
+- **Hardware budget**: the extension counts the hardware breakpoints and watchpoints it sets per core (R5F Cores
+  view) against 8 + 8 comparators, and refuses a 9th with a clear message. The debug server's own use of
+  comparators (e.g. while stepping in flash) is not counted. *Unverified on hardware:* the number of
+  comparators the debug server makes available, and whether it silently turns a software breakpoint in flash
+  into a hardware one (the count is then too low).
 - **Data breakpoints** use the R5F hardware watchpoints (normally 8 per core). The debug server's property names
   for watchpoints are discovered at runtime. *Unverified on hardware.* If setting one fails, the bridge log lists
   the properties the debug server offers. Please attach it to an issue.

@@ -126,7 +126,7 @@ Add a `.vscode/launch.json` (IntelliSense offers snippets: type `AM243x`):
 | `restart` | `systemReset` | Restart button: `systemReset` (SoC reset, rerun `initScript`, reload all cores), `cpuReset` (reset and reload each core), `pc` (no reset, PC to the entry point); then `runTo` |
 | `resetOnConnect` | `false` | CPU reset before loading |
 | `haltOnConnect` | `true` (attach: `false`) | Halt cores after connecting |
-| `breakpointType` | `auto` | `auto` \| `hardware` \| `software` |
+| `breakpointType` | `auto` | Default for all breakpoints: `auto` (hardware in flash XIP, software in RAM) \| `hardware` \| `software`. Per breakpoint: right-click the breakpoint → *Edit Mode* → Hardware/Software |
 | `sourceMap` | – | `{ "<compile-time prefix>": "<local path>" }` |
 | `svdFile` | – | SVD file for the Peripherals view (otherwise the debug server's register database is used) |
 | `openCcsSideBySide` | `false` | Also start the CCS IDE on the same debug server |

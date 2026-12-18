@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { BridgeClient } from "./bridgeClient";
 import { DwarfInfo } from "../dwarf/dwarf";
-import { defaultTcmMap, localToGlobal, TcmMap } from "../common/addrmap";
+import { defaultTcmMap, isReadOnlyCode, localToGlobal, TcmMap } from "../common/addrmap";
 import { LogNotification, SamplerBlock, SamplesNotification, StateNotification } from "../common/protocol";
 
 export interface CoreConfig {
@@ -20,6 +20,13 @@ export interface CoreConfig {
 }
 
 export type RestartMode = "pc" | "cpuReset" | "systemReset";
+/** "auto": software breakpoint in RAM, hardware breakpoint in flash (XIP) or when a software one fails. */
+export type BreakpointMode = "auto" | "hardware" | "software";
+export type BreakpointKind = "hardware" | "software";
+
+/** Cortex-R5F debug unit of AM243x: hardware breakpoint and watchpoint comparators per core. */
+export const HW_BREAKPOINTS = 8;
+export const HW_WATCHPOINTS = 8;
 
 export interface TargetConfig {
   backend: "ccs" | "simulator";
@@ -49,6 +56,11 @@ export class Core {
   fullName = "";
   dwarf?: DwarfInfo;
   globalBp = false;
+  /** Debug server ids of this core's hardware breakpoints / watchpoints set by the extension. */
+  readonly hwBreakpoints = new Set<number>();
+  readonly hwWatchpoints = new Set<number>();
+  hwBreakpointLimit = HW_BREAKPOINTS;
+  hwWatchpointLimit = HW_WATCHPOINTS;
   /** runTo is "run": the session starts the core once its breakpoints are set (configurationDone). */
   startPending = false;
   /** Reason to report for the next halt (set by whoever started the operation). */
@@ -105,6 +117,8 @@ export function ccsNodePath(ccsRoot: string): string | undefined {
  *  - 'samples' (SamplesNotification)
  *  - 'log' (LogNotification)
  *  - 'exit' (reason: string)
+ *  - 'restarted' ()
+ *  - 'breakpoints' (core: Core): the hardware breakpoint/watchpoint use of a core changed
  */
 export class Target extends EventEmitter {
   readonly cores: Core[];
@@ -432,14 +446,12 @@ export class Target extends EventEmitter {
       return;
     }
     say?.(`${core.name}: running to ${to}…`);
-    const addr = BigInt(address);
     let id: number;
     try {
-      id = await this.call<number>(core.key, "breakpoints.add", addr);
-    } catch {
-      const pid = await this.call<number>(core.key, "breakpoints.createProperties", 1);
-      await this.call(core.key, "breakpoints.setProperty", pid, "Hardware Configuration.Location", addr);
-      id = await this.call<number>(core.key, "breakpoints.addWithProperties", pid);
+      ({ id } = await this.addBreakpoint(core, Number(BigInt(address)), "auto"));
+    } catch (e) {
+      this.emit("log", { level: "warn", message: `${core.name}: cannot run to "${to}": ${(e as Error).message}` } satisfies LogNotification);
+      return;
     }
     try {
       await this.call(core.key, "target.run", false);
@@ -456,7 +468,7 @@ export class Target extends EventEmitter {
       }
       core.halted = true;
     } finally {
-      await this.call(core.key, "breakpoints.remove", id).catch(() => undefined);
+      await this.removeBreakpoint(core, id).catch(() => undefined);
     }
   }
 
@@ -476,6 +488,55 @@ export class Target extends EventEmitter {
       await new Promise((r) => setTimeout(r, 150));
       for (const c of cores) this.quietCores.set(c, Math.max(0, (this.quietCores.get(c) ?? 1) - 1));
     }
+  }
+
+  // ------------------------------------------------------------ breakpoints
+
+  /**
+   * Set a breakpoint at a core-local address. The core must be halted (see withCoreHalted).
+   * Hardware breakpoints are counted per core; when all comparators are in use the call fails
+   * with a message that says so.
+   */
+  async addBreakpoint(core: Core, address: number, mode: BreakpointMode = "auto"): Promise<{ id: number; kind: BreakpointKind }> {
+    const want: BreakpointKind = mode === "auto" ? (isReadOnlyCode(address) ? "hardware" : "software") : mode;
+    if (want === "software") {
+      try {
+        return { id: await this.call<number>(core.key, "breakpoints.add", BigInt(address)), kind: "software" };
+      } catch (e) {
+        if (mode === "software") throw e;
+      }
+    }
+    if (core.hwBreakpoints.size >= core.hwBreakpointLimit) {
+      throw new TargetError(`No free hardware breakpoint on ${core.name} (${core.hwBreakpoints.size} of ${core.hwBreakpointLimit} in use). Remove one, or use a software breakpoint (code in RAM only).`);
+    }
+    const pid = await this.call<number>(core.key, "breakpoints.createProperties", 1);
+    await this.call(core.key, "breakpoints.setProperty", pid, "Hardware Configuration.Location", BigInt(address));
+    const id = await this.call<number>(core.key, "breakpoints.addWithProperties", pid);
+    core.hwBreakpoints.add(id);
+    this.emit("breakpoints", core);
+    return { id, kind: "hardware" };
+  }
+
+  /** Remove a breakpoint or watchpoint set through this Target (frees its hardware comparator). */
+  async removeBreakpoint(core: Core, id: number) {
+    try {
+      await this.call(core.key, "breakpoints.remove", id);
+    } finally {
+      if (core.hwBreakpoints.delete(id) || core.hwWatchpoints.delete(id)) this.emit("breakpoints", core);
+    }
+  }
+
+  /** Throw if all watchpoint comparators of the core are in use. */
+  checkWatchpointBudget(core: Core) {
+    if (core.hwWatchpoints.size >= core.hwWatchpointLimit) {
+      throw new TargetError(`No free hardware watchpoint on ${core.name} (${core.hwWatchpoints.size} of ${core.hwWatchpointLimit} in use). Remove a data breakpoint first.`);
+    }
+  }
+
+  /** Record a watchpoint the caller has set (data breakpoints use runtime-discovered properties). */
+  noteWatchpoint(core: Core, id: number) {
+    core.hwWatchpoints.add(id);
+    this.emit("breakpoints", core);
   }
 
   async resetTypes(core: Core): Promise<string[]> {

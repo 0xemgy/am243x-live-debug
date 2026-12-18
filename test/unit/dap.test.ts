@@ -52,6 +52,7 @@ class Client {
 
 let target: Target;
 let c: Client;
+let caps: any;
 
 before(async () => {
   target = await Target.connect({
@@ -61,7 +62,7 @@ before(async () => {
     cores: [{ name: "R5FSS0_0", match: "Cortex_R5_0_0", program: join(root, "test/fixtures/elf/core0.out") }],
   });
   c = new Client(new CoreDebugSession({ target, core: target.cores[0], vendorDir: join(root, "dist/vendor"), sourceMap: { "/am243x-demo/src": join(root, "test/fixtures/src") } }));
-  await c.req("initialize", { adapterID: "am243x", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true });
+  caps = await c.req("initialize", { adapterID: "am243x", pathFormat: "path", linesStartAt1: true, columnsStartAt1: true });
   await c.req("attach", {});
 });
 
@@ -193,4 +194,49 @@ test("pause while running and running-memory reads", async () => {
   assert.match(live.result, /^\d+$/);
   await c.req("pause", { threadId: 1 });
   await c.waitEvent("stopped", (e) => e.body.reason === "pause");
+});
+
+test("breakpoint modes: hardware/software per breakpoint, hardware budget per core", async () => {
+  assert.deepEqual(caps.breakpointModes.map((m: any) => m.mode), ["hardware", "software"]);
+  const core = target.cores[0];
+  const main = core.dwarf!.functionByName("main")!;
+  const at = (i: number) => "0x" + (main.low + 4 * i).toString(16);
+  // one software and nine hardware breakpoints: the ninth hardware one has no free comparator
+  const reqs = [{ instructionReference: at(0), mode: "software" }, ...Array.from({ length: 9 }, (_, i) => ({ instructionReference: at(i + 1), mode: "hardware" }))];
+  const r = await c.req("setInstructionBreakpoints", { breakpoints: reqs });
+  assert.equal(r.breakpoints[0].verified, true);
+  assert.match(r.breakpoints[0].message, /^Software breakpoint/);
+  for (let i = 1; i <= 8; i++) {
+    assert.equal(r.breakpoints[i].verified, true, r.breakpoints[i].message);
+    assert.match(r.breakpoints[i].message, /^Hardware breakpoint/);
+  }
+  assert.equal(r.breakpoints[9].verified, false);
+  assert.match(r.breakpoints[9].message, /No free hardware breakpoint on R5FSS0_0 \(8 of 8 in use\)/);
+  assert.equal(core.hwBreakpoints.size, 8);
+  // clearing frees the comparators
+  await c.req("setInstructionBreakpoints", { breakpoints: [] });
+  assert.equal(core.hwBreakpoints.size, 0);
+
+  // "auto" (no mode) uses a hardware breakpoint in flash (XIP) and a software one in RAM
+  const auto = await c.req("setInstructionBreakpoints", { breakpoints: [{ instructionReference: "0x60001000" }, { instructionReference: at(0) }] });
+  assert.match(auto.breakpoints[0].message, /^Hardware breakpoint/);
+  assert.match(auto.breakpoints[1].message, /^Software breakpoint/);
+  assert.equal(core.hwBreakpoints.size, 1);
+  await c.req("setInstructionBreakpoints", { breakpoints: [] });
+
+  // source breakpoints carry the mode too
+  const s = await c.req("setBreakpoints", { source: { path: src }, breakpoints: [{ line: 70, mode: "hardware" }] });
+  assert.match(s.breakpoints[0].message, /^Hardware breakpoint/);
+  assert.equal(core.hwBreakpoints.size, 1);
+  await c.req("setBreakpoints", { source: { path: src }, breakpoints: [] });
+  assert.equal(core.hwBreakpoints.size, 0);
+
+  // data breakpoints count against the watchpoint comparators
+  const info = await c.req("dataBreakpointInfo", { name: "g_motor.speed_rpm" });
+  const db = await c.req("setDataBreakpoints", { breakpoints: Array.from({ length: 9 }, () => ({ dataId: info.dataId, accessType: "write" })) });
+  assert.equal(db.breakpoints.filter((b: any) => b.verified).length, 8);
+  assert.match(db.breakpoints[8].message, /No free hardware watchpoint/);
+  assert.equal(core.hwWatchpoints.size, 8);
+  await c.req("setDataBreakpoints", { breakpoints: [] });
+  assert.equal(core.hwWatchpoints.size, 0);
 });

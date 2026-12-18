@@ -71,3 +71,11 @@ export function memoryRegionHint(localAddr: number, map: TcmMap): "tcm" | "msram
   if (localAddr < 0x70000000 && localAddr >= 0x00100000) return "peripheral";
   return "other";
 }
+
+/**
+ * Code that a software breakpoint cannot patch: the OSPI flash XIP window (FSS0 data region,
+ * 0x60000000–0x6FFFFFFF on AM64x/AM243x). Breakpoint type "auto" uses a hardware breakpoint there.
+ */
+export function isReadOnlyCode(addr: number): boolean {
+  return addr >= 0x60000000 && addr < 0x70000000;
+}

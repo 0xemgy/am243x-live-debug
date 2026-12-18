@@ -59,7 +59,15 @@ walks through every feature on real hardware. Each failed or awkward step is val
 - [ ] 3.7 Data breakpoint: Variables view → right-click a global → *Break on Value Change*, then
       *Break on Value Read* / *Access*. **If it fails, please send `bridge.log`.** It lists the property names
       that the debug server offers.
-- [ ] 3.8 Breakpoint in code running from flash (if any). Does the debug server pick a hardware breakpoint?
+- [ ] 3.8 Breakpoint in code running from flash (if any). Is it set as a hardware breakpoint (hover shows
+      *Hardware breakpoint*, R5F Cores shows *HW BP 1/8*) and is it hit?
+- [ ] 3.9 Breakpoint mode per breakpoint: right-click a breakpoint → *Edit Mode* → *Hardware*, then *Software*.
+      Hover text and the *HW BP n/8* count in R5F Cores follow. Both kinds are hit.
+- [ ] 3.10 Set 9 hardware breakpoints on one core: the 9th is unverified with *No free hardware breakpoint … (8 of
+      8 in use)*. Does the debug server really offer 8, or does it refuse earlier (it may use comparators itself,
+      e.g. for stepping)? **Please note the number.**
+- [ ] 3.11 A software breakpoint (mode *Software*) in flash: does the debug server refuse it, or silently use a
+      hardware breakpoint? (In the second case the *HW BP* count is too low.)
 
 ## 4. Data views (halted)
 - [ ] 4.1 Variables: locals, globals of the file, struct/array/enum/bitfield/pointer values. Edit a value.

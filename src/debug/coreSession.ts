@@ -16,7 +16,7 @@ import {
 } from "@vscode/debugadapter";
 import { DebugProtocol } from "@vscode/debugprotocol";
 import * as path from "path";
-import { Core, Target } from "../backend/target";
+import { BreakpointKind, BreakpointMode, Core, Target } from "../backend/target";
 import { DFunc, DVar, DwarfInfo, LocContext, normPath, resolveType } from "../dwarf/dwarf";
 import { encodeScalar, scalarInfo } from "../dwarf/values";
 import { CallFrameInfo, RegSet, UnwoundFrame } from "../dwarf/cfi";
@@ -33,6 +33,10 @@ interface SourceBp {
   line: number;
   addresses: number[];
   ccsIds: number[];
+  /** Kind of each entry of ccsIds. */
+  kinds: BreakpointKind[];
+  /** Mode chosen for this breakpoint in VS Code (Edit Mode…); default: the launch's breakpointType. */
+  mode?: string;
   condition?: string;
   hitCondition?: string;
   logMessage?: string;
@@ -160,6 +164,10 @@ export class CoreDebugSession extends DebugSession {
       supportsDelayedStackTraceLoading: false,
       supportsLoadedSourcesRequest: true,
       supportsClipboardContext: true,
+      breakpointModes: [
+        { mode: "hardware", label: "Hardware", description: "Hardware breakpoint: works in flash/ROM, uses one of the core's 8 comparators", appliesTo: ["source", "instruction"] },
+        { mode: "software", label: "Software", description: "Software breakpoint: code in RAM only, no limit", appliesTo: ["source", "instruction"] },
+      ],
     };
     this.sendResponse(response);
     this.sendEvent(new InitializedEvent());
@@ -568,42 +576,36 @@ export class CoreDebugSession extends DebugSession {
     return `[${this.core.name}] ${out.join("")}`;
   }
 
-  private async addCcsBp(address: number): Promise<number> {
-    const mode = this.opts.breakpointType ?? "auto";
-    const hw = async () => {
-      const pid = await this.target.call<number>(this.core.key, "breakpoints.createProperties", 1);
-      await this.target.call(this.core.key, "breakpoints.setProperty", pid, "Hardware Configuration.Location", BigInt(address));
-      return this.target.call<number>(this.core.key, "breakpoints.addWithProperties", pid);
-    };
-    if (mode === "hardware") return hw();
-    try {
-      return await this.target.call<number>(this.core.key, "breakpoints.add", BigInt(address));
-    } catch (e) {
-      if (mode === "software") throw e;
-      return hw();
-    }
+  private bpMode(b: SourceBp): BreakpointMode {
+    return b.mode === "hardware" || b.mode === "software" ? b.mode : (this.opts.breakpointType ?? "auto");
   }
 
   private removeCcsBp(id: number) {
-    return this.target.call(this.core.key, "breakpoints.remove", id);
+    return this.target.removeBreakpoint(this.core, id);
   }
 
   private async installBp(b: SourceBp): Promise<void> {
+    let error: string | undefined;
     for (const a of b.addresses) {
       try {
-        b.ccsIds.push(await this.withHalted(() => this.addCcsBp(a)));
+        const r = await this.withHalted(() => this.target.addBreakpoint(this.core, a, this.bpMode(b)));
+        b.ccsIds.push(r.id);
+        b.kinds.push(r.kind);
       } catch (e) {
-        b.verified = false;
-        b.message = (e as Error).message;
+        error = (e as Error).message;
       }
     }
-    if (b.ccsIds.length) b.verified = true;
+    b.verified = b.ccsIds.length > 0;
+    const kinds = [...new Set(b.kinds)].map((k) => (k === "hardware" ? "Hardware" : "Software"));
+    const what = kinds.length ? `${kinds.join(" + ")} breakpoint${b.ccsIds.length > 1 ? ` (${b.ccsIds.length} locations)` : ""}` : "";
+    b.message = error ? (what ? `${what}; ${b.addresses.length - b.ccsIds.length} location(s) not set: ${error}` : error) : what || undefined;
   }
 
   private async uninstall(list: SourceBp[]) {
     for (const b of list) {
       for (const id of b.ccsIds) await this.withHalted(() => this.removeCcsBp(id)).catch(() => undefined);
       b.ccsIds = [];
+      b.kinds = [];
     }
   }
 
@@ -615,7 +617,7 @@ export class CoreDebugSession extends DebugSession {
     const debugPath = this.toDebugPath(localPath);
     const inProgram = this.dwarf?.resolveSourceFile(debugPath);
     for (const req of args.breakpoints ?? []) {
-      const b: SourceBp = { dapId: nextDapBpId++, line: req.line, addresses: [], ccsIds: [], condition: req.condition, hitCondition: req.hitCondition, logMessage: req.logMessage, hits: 0, verified: false };
+      const b: SourceBp = { dapId: nextDapBpId++, line: req.line, addresses: [], ccsIds: [], kinds: [], mode: req.mode, condition: req.condition, hitCondition: req.hitCondition, logMessage: req.logMessage, hits: 0, verified: false };
       if (!inProgram) {
         b.message = `${path.basename(localPath)} is not part of ${this.core.name}'s program`;
       } else {
@@ -646,7 +648,7 @@ export class CoreDebugSession extends DebugSession {
     await this.uninstall(this.funcBps);
     this.funcBps = [];
     for (const req of args.breakpoints) {
-      const b: SourceBp = { dapId: nextDapBpId++, line: 0, addresses: [], ccsIds: [], condition: req.condition, hitCondition: req.hitCondition, hits: 0, verified: false };
+      const b: SourceBp = { dapId: nextDapBpId++, line: 0, addresses: [], ccsIds: [], kinds: [], condition: req.condition, hitCondition: req.hitCondition, hits: 0, verified: false };
       const f = this.dwarf?.functionByName(req.name.trim());
       if (!f) b.message = `function ${req.name} not found in ${this.core.name}'s program`;
       else {
@@ -672,7 +674,7 @@ export class CoreDebugSession extends DebugSession {
     this.instrBps = [];
     for (const req of args.breakpoints) {
       const addr = Number(BigInt(req.instructionReference)) + (req.offset ?? 0);
-      const b: SourceBp = { dapId: nextDapBpId++, line: 0, addresses: [addr], ccsIds: [], condition: req.condition, hitCondition: req.hitCondition, hits: 0, verified: false };
+      const b: SourceBp = { dapId: nextDapBpId++, line: 0, addresses: [addr], ccsIds: [], kinds: [], mode: req.mode, condition: req.condition, hitCondition: req.hitCondition, hits: 0, verified: false };
       await this.installBp(b);
       this.instrBps.push(b);
     }
@@ -732,6 +734,13 @@ export class CoreDebugSession extends DebugSession {
 
   /** Hardware watchpoint. Property names are discovered at runtime (they vary by device). */
   private async addWatchpoint(address: number, size: number, access: string): Promise<number> {
+    this.target.checkWatchpointBudget(this.core);
+    const id = await this.addWatchpointRaw(address, size, access);
+    this.target.noteWatchpoint(this.core, id);
+    return id;
+  }
+
+  private async addWatchpointRaw(address: number, size: number, access: string): Promise<number> {
     const k = this.core.key;
     const pid = await this.target.call<number>(k, "breakpoints.createProperties", 1);
     let props: any[] = await this.target.call(k, "breakpoints.getDetailedProperties", pid);

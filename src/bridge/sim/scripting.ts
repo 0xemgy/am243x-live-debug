@@ -340,6 +340,11 @@ function makeSession(soc: SimSoc, name: string, core?: SimCore): DebugSession {
         const isWp = p.values.get("Hardware Configuration.Type") === "Watchpoint";
         const loc = p.values.get(isWp ? "Hardware Configuration.Type.Location" : "Hardware Configuration.Location")!;
         const address = resolveLocation(loc as Value);
+        // the R5F debug unit has 8 breakpoint and 8 watchpoint comparators
+        const kind = isWp ? "wp" : "bp";
+        if (p.type === 1 && [...c.breakpoints.values()].filter((b) => b.hw && b.kind === kind).length >= 8) {
+          throw new SimError(`no free hardware ${isWp ? "watchpoint" : "breakpoint"} resource`);
+        }
         const id = nextBpId++;
         c.breakpoints.set(id, {
           id,

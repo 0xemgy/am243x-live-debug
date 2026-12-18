@@ -197,7 +197,7 @@
                   "software"
                 ],
                 "default": "auto",
-                "description": "Breakpoint kind requested from the debug server. 'auto' lets it choose (software in RAM, hardware in flash/ROM). The R5F has 8 hardware breakpoints per core."
+                "description": "Default breakpoint kind. 'auto': hardware in the OSPI flash XIP window (0x60000000-0x6FFFFFFF) or when a software breakpoint fails, otherwise software. Override per breakpoint with right-click on the breakpoint > Edit Mode. The R5F has 8 hardware breakpoints and 8 watchpoints per core; the R5F Cores view shows how many are in use."
               },
               "rtos": {
                 "type": "string",
@@ -273,7 +273,7 @@
                   "software"
                 ],
                 "default": "auto",
-                "description": "Breakpoint kind requested from the debug server. 'auto' lets it choose (software in RAM, hardware in flash/ROM). The R5F has 8 hardware breakpoints per core."
+                "description": "Default breakpoint kind. 'auto': hardware in the OSPI flash XIP window (0x60000000-0x6FFFFFFF) or when a software breakpoint fails, otherwise software. Override per breakpoint with right-click on the breakpoint > Edit Mode. The R5F has 8 hardware breakpoints and 8 watchpoints per core; the R5F Cores view shows how many are in use."
               },
               "initScript": {
                 "type": "string",
