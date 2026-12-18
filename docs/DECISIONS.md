@@ -18,4 +18,5 @@
 | D14 | Core groups | closed | Freely definable |
 | D16 | Are core groups also the cross-trigger (global breakpoint) groups? | closed | Yes, one group concept for both |
 | D17 | Where are core groups defined? | closed | In launch.json |
+| D18 | Rerun initScript after a system reset (restart)? | closed | Yes, always (a system reset undoes the SoC init) |
 | D15 | LICENSE deleted in working tree | closed | Not intentional; LICENSE restored, stays in the repo |
