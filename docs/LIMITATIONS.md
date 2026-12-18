@@ -72,6 +72,15 @@ extension and would be a separate decision.
 - **Halt All / Run All** use the debug server's synchronous run/halt when it is available, and otherwise act core
   by core with skew in the µs to ms range. *Unverified on hardware.* **Cross-trigger** (global breakpoint) uses
   the debug server's global-breakpoint setting.
+- **runTo** (run to `main` or another symbol) is done by the extension with a temporary breakpoint, not by the
+  debug server's `AutoRunToLabelOnRestart` setting (which the extension switches off). The temporary breakpoint
+  uses one hardware breakpoint when the code is in flash/ROM. If the symbol is not reached within 10 s, the core
+  is halted where it is.
+- **Restart** (`restart`): `systemReset` picks the reset type whose name contains "System" from the debug
+  server's reset list, `cpuReset` the one containing "CPU" or "Core". After a system reset the extension
+  reconnects cores that report as disconnected and runs `initScript` again (a system reset undoes the SoC init).
+  *Unverified on hardware:* the reset type names, whether the cores stay connected through a system reset, and
+  whether the GEL scripts of the `.ccxml` (`OnReset`, `OnTargetConnect` …) run as in CCS.
 - Only one AM243x debug connection at a time, because there is one debug server per VS Code window.
 
 ## FreeRTOS awareness

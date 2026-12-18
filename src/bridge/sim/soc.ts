@@ -250,8 +250,9 @@ export class SimCore {
       this.traceIdx = Math.max(0, idx);
       this.pc = this.trace[this.traceIdx];
     } else {
+      // at the entry point (startup code): the next step reaches the first statement of main
       this.pc = this.dwarf ? this.dwarf.elf.entry & ~1 : 0;
-      this.traceIdx = 0;
+      this.traceIdx = Math.max(0, this.trace.length - 1);
     }
     this.regs.set("SP", BigInt(0x70010000 - this.index * 0x1000));
     this.regs.set("R11", this.regs.get("SP")!);
@@ -261,7 +262,7 @@ export class SimCore {
   reset() {
     this.running = false;
     this.pc = 0;
-    this.traceIdx = 0;
+    this.traceIdx = Math.max(0, this.trace.length - 1);
     for (const r of CORE_REGS) if (r !== "SP" && r !== "CPSR") this.regs.set(r, 0n);
   }
 

@@ -141,6 +141,7 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
         haltOnConnect: attach ? args.haltOnConnect === true : args.haltOnConnect,
         bridgeLog: args.bridgeLog,
         openCcsSideBySide: args.openCcsSideBySide,
+        restart: args.restart,
         bridgeScript: ctx.asAbsolutePath("dist/bridge.js"),
       };
       const target = await vscode.window.withProgress(
@@ -234,8 +235,11 @@ export function activate(ctx: vscode.ExtensionContext): Am243xApi {
             connect: (args, log) => connect(args, log, session),
             disconnect: () => teardown(),
             restartAll: async () => {
-              if (!conn) return;
-              for (const c of conn.target.cores) await conn.target.restart(c);
+              const c = conn;
+              if (!c) return;
+              await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "AM243x restart" }, (p) =>
+                c.target.restartAll(undefined, (m) => p.report({ message: m })),
+              );
             },
           }),
         );

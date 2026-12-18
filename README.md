@@ -119,9 +119,11 @@ Add a `.vscode/launch.json` (IntelliSense offers snippets: type `AM243x`):
 | `backend` | `ccs` | `ccs` = real hardware through CCS; `simulator` = built-in 4-core simulator |
 | `ccsRoot` | setting / auto | CCS install root (contains `ccs/`), e.g. `C:/ti/ccs2100` |
 | `ccxml` | – | Target configuration file |
-| `cores[]` | – | `name`, `match` (regex), `program` (ELF), `load` (`program`\|`symbols`\|`none`), `tcm` override, `runToMain`, `globalBreakpoint` |
+| `cores[]` | – | `name`, `match` (regex), `program` (ELF), `load` (`program`\|`symbols`\|`none`), `tcm` override, `runTo`, `globalBreakpoint` |
 | `dapCore` | `CS_DAP_0` | Regex of the debug access port entry, used for live access while cores run |
 | `initScript` | – | CCS Scripting file run before connecting the cores: `module.exports = (ds, sessions, require) => …` |
+| `cores[].runTo` | `"main"` | After loading and after each restart: `"main"` or another symbol (run there and halt), `false` (halt at the entry point), `"run"` (run freely once the breakpoints are set) |
+| `restart` | `systemReset` | Restart button: `systemReset` (SoC reset, rerun `initScript`, reload all cores), `cpuReset` (reset and reload each core), `pc` (no reset, PC to the entry point); then `runTo` |
 | `resetOnConnect` | `false` | CPU reset before loading |
 | `haltOnConnect` | `true` (attach: `false`) | Halt cores after connecting |
 | `breakpointType` | `auto` | `auto` \| `hardware` \| `software` |

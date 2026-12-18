@@ -136,12 +136,28 @@
                     },
                     "runToMain": {
                       "type": "boolean",
-                      "default": true
+                      "default": true,
+                      "deprecationMessage": "Use runTo (runToMain: false is runTo: false)."
                     },
                     "globalBreakpoint": {
                       "type": "boolean",
                       "default": false,
                       "description": "Join the cross-trigger group: halts when any other core in the group halts."
+                    },
+                    "runTo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        }
+                      ],
+                      "default": "main",
+                      "markdownDescription": "Where the core goes after loading and after each restart: `\"main\"` (default) or any other function/symbol (runs there and halts), `false` (stays halted at the entry point) or `\"run\"` (runs freely once the breakpoints are set). If the symbol is not reached within 10 s, the core is halted where it is."
                     }
                   }
                 }
@@ -195,6 +211,21 @@
                   "No RTOS awareness: one thread per core."
                 ],
                 "description": "RTOS awareness."
+              },
+              "restart": {
+                "type": "string",
+                "enum": [
+                  "systemReset",
+                  "cpuReset",
+                  "pc"
+                ],
+                "default": "systemReset",
+                "enumDescriptions": [
+                  "System reset of the SoC, rerun initScript, reload all cores, then runTo",
+                  "CPU reset of each core, reload, then runTo",
+                  "No reset: PC to the entry point, then runTo"
+                ],
+                "description": "What Restart (debug toolbar) does for the whole session."
               }
             }
           },
@@ -260,6 +291,21 @@
                   "No RTOS awareness: one thread per core."
                 ],
                 "description": "RTOS awareness."
+              },
+              "restart": {
+                "type": "string",
+                "enum": [
+                  "systemReset",
+                  "cpuReset",
+                  "pc"
+                ],
+                "default": "systemReset",
+                "enumDescriptions": [
+                  "System reset of the SoC, rerun initScript, reload all cores, then runTo",
+                  "CPU reset of each core, reload, then runTo",
+                  "No reset: PC to the entry point, then runTo"
+                ],
+                "description": "What Restart (debug toolbar) does for the whole session."
               }
             }
           }

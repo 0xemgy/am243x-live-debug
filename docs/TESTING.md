@@ -38,7 +38,14 @@ walks through every feature on real hardware. Each failed or awkward step is val
       Are ARM/Thumb decoded correctly?
 - [ ] 2.4 Continue and Pause each core individually. The other cores are not affected.
 - [ ] 2.5 **Halt All / Run All** (debug toolbar). Do all cores stop and start together? Is there visible skew?
-- [ ] 2.6 Restart (debug toolbar), and Reset (R5F Cores view, reset icon). Which reset types are offered?
+- [ ] 2.6 Reset (R5F Cores view, reset icon). Which reset types are offered? **Please send the list** (the
+      system reset is picked by the word "System", the CPU reset by "CPU" or "Core").
+- [ ] 2.6a Restart (debug toolbar) with the default `"restart": "systemReset"`: the SoC is reset, `initScript`
+      runs again, all cores are reloaded and stop at `main`. Do all cores reconnect after the system reset? Do
+      the GEL scripts from the `.ccxml` run (e.g. `OnReset`, `OnTargetConnect` output in the bridge log)?
+- [ ] 2.6b Repeat with `"restart": "cpuReset"` and `"restart": "pc"`.
+- [ ] 2.6c `runTo` per core: a function other than `main`, `false` (stops at the entry point) and `"run"` (core
+      runs after launch; a breakpoint set before F5 is still hit).
 - [ ] 2.7 Cross-trigger: enable it on two cores (link icon in R5F Cores), set a breakpoint on one, run both.
       Does the other core halt too?
 

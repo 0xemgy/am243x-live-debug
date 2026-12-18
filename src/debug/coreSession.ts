@@ -100,6 +100,7 @@ export class CoreDebugSession extends DebugSession {
   private quiet = 0;
   private stateListener: (core: Core, halted: boolean) => void;
   private logListener: (l: { level: string; message: string }) => void;
+  private restartedListener = () => this.reportRestart();
   private gotoTargets = new Map<number, number>();
   private regCache?: Map<string, bigint>;
   private disposed = false;
@@ -127,6 +128,7 @@ export class CoreDebugSession extends DebugSession {
     };
     this.target.on("state", this.stateListener);
     this.target.on("log", this.logListener);
+    this.target.on("restarted", this.restartedListener);
   }
 
   private get dwarf(): DwarfInfo | undefined {
@@ -173,7 +175,12 @@ export class CoreDebugSession extends DebugSession {
 
   protected async configurationDoneRequest(response: DebugProtocol.ConfigurationDoneResponse) {
     this.sendResponse(response);
-    if (this.core.halted) this.sendStopped(this.core.lastReason === "entry" ? "entry" : "pause");
+    if (this.core.startPending) {
+      // runTo "run": start the core now that its breakpoints are set
+      this.core.startPending = false;
+      await this.target.run(this.core).catch((e) => this.out(`${this.core.name}: run failed: ${(e as Error).message}`, "stderr"));
+      this.sendEvent(new ContinuedEvent(THREAD_ID, true));
+    } else if (this.core.halted) this.sendStopped(this.core.lastReason === "entry" ? "entry" : "pause");
     else this.sendEvent(new ContinuedEvent(THREAD_ID, true));
     for (const w of this.dwarf?.warnings ?? []) this.out(`[${this.core.name}] debug info: ${w}`);
     if (!this.dwarf) this.out(`[${this.core.name}] no program/symbols configured: source-level debugging is unavailable, disassembly still works.`);
@@ -195,6 +202,7 @@ export class CoreDebugSession extends DebugSession {
     this.disposed = true;
     this.target.off("state", this.stateListener);
     this.target.off("log", this.logListener);
+    this.target.off("restarted", this.restartedListener);
     // remove our breakpoints so the core keeps running freely after detaching
     const ids = [...[...this.sourceBps.values()].flat(), ...this.funcBps, ...this.instrBps].flatMap((b) => b.ccsIds);
     for (const id of [...ids, ...this.dataBps.map((d) => d.ccsId)]) await this.removeCcsBp(id).catch(() => undefined);
@@ -466,8 +474,16 @@ export class CoreDebugSession extends DebugSession {
     } finally {
       this.quiet--;
     }
+    this.reportRestart();
+  }
+
+  /** After a restart (this core or the whole session): report where the core is now. */
+  private reportRestart() {
+    if (this.disposed) return;
     this.invalidateCaches();
-    this.sendStopped("entry");
+    this.opts.onStateChange?.(this.core, this.core.halted);
+    if (this.core.halted) this.sendStopped("entry");
+    else this.sendEvent(new ContinuedEvent(THREAD_ID, true));
   }
 
   protected async gotoTargetsRequest(response: DebugProtocol.GotoTargetsResponse, args: DebugProtocol.GotoTargetsArguments) {
@@ -1079,7 +1095,7 @@ export class CoreDebugSession extends DebugSession {
           ".mem <addr> [n]  hex dump (n bytes, default 64)",
           ".reset [type]    reset this core (types: .resets)",
           ".resets          list reset types",
-          ".restart         restart program (PC = entry, run to main)",
+          ".restart         restart this core's program without reset (PC = entry, then runTo)",
           ".script <file>   run a CCS Scripting file: module.exports = (ds, sessions, require) => …",
           ".flush           write back and invalidate R5F caches (makes DAP reads coherent)",
         ].join("\n");
@@ -1112,8 +1128,7 @@ export class CoreDebugSession extends DebugSession {
         return "reset done";
       case ".restart":
         await this.target.restart(this.core);
-        this.invalidateCaches();
-        this.sendStopped("entry");
+        this.reportRestart();
         return "restarted";
       case ".script": {
         const r = await this.target.runScript(arg);

@@ -12,9 +12,14 @@ export interface CoreConfig {
   program?: string;
   load?: "program" | "symbols" | "none";
   tcm?: { atcmGlobal?: string; btcmGlobal?: string };
+  /** Where the core goes after a load or restart: "main" (default), any symbol, false (stay at the entry point) or "run". */
+  runTo?: string | false;
+  /** @deprecated use runTo; false is runTo: false */
   runToMain?: boolean;
   globalBreakpoint?: boolean;
 }
+
+export type RestartMode = "pc" | "cpuReset" | "systemReset";
 
 export interface TargetConfig {
   backend: "ccs" | "simulator";
@@ -27,6 +32,10 @@ export interface TargetConfig {
   haltOnConnect?: boolean;
   bridgeLog?: string;
   openCcsSideBySide?: boolean;
+  /** What a restart of the whole debug session does (default "systemReset"). */
+  restart?: RestartMode;
+  /** How long runTo waits for the symbol to be reached (default 10000 ms). */
+  runToTimeoutMs?: number;
   /** Path of dist/bridge.js */
   bridgeScript: string;
   /** Node executable override (defaults: CCS node for 'ccs', current runtime for 'simulator'). */
@@ -40,6 +49,8 @@ export class Core {
   fullName = "";
   dwarf?: DwarfInfo;
   globalBp = false;
+  /** runTo is "run": the session starts the core once its breakpoints are set (configurationDone). */
+  startPending = false;
   /** Reason to report for the next halt (set by whoever started the operation). */
   pendingReason?: HaltReason;
   lastReason: HaltReason = "entry";
@@ -52,6 +63,11 @@ export class Core {
   }
   get name() {
     return this.config.name;
+  }
+  /** Effective runTo setting ("main" unless configured otherwise). */
+  get runTo(): string | false {
+    if (this.config.runTo !== undefined) return this.config.runTo === "" ? false : this.config.runTo;
+    return this.config.runToMain === false ? false : "main";
   }
 }
 
@@ -220,7 +236,8 @@ export class Target extends EventEmitter {
     }
     for (const core of this.cores) {
       const mode = core.config.load ?? "program";
-      if (core.config.runToMain === false) await this.call(core.key, "settings.set", "AutoRunToLabelOnRestart", false).catch(() => undefined);
+      // runTo is done by the extension (same behaviour after load, restart and reset)
+      await this.call(core.key, "settings.set", "AutoRunToLabelOnRestart", false).catch(() => undefined);
       if (core.config.program && mode !== "none") {
         try {
           core.dwarf = DwarfInfo.fromBytes(fs.readFileSync(core.config.program));
@@ -239,6 +256,12 @@ export class Target extends EventEmitter {
       if (this.config.haltOnConnect !== false && !(await this.call(core.key, "target.isHalted"))) await this.halt(core);
       if (core.config.globalBreakpoint) await this.setGlobalBreakpoint(core, true);
       core.halted = await this.call(core.key, "target.isHalted");
+    }
+    for (const core of this.cores) {
+      if ((core.config.load ?? "program") === "program" && core.config.program) {
+        core.lastReason = "entry";
+        await this.applyRunTo(core, true, say);
+      }
     }
     await c.request("poll", { keys: this.cores.map((x) => x.key), intervalMs: 40 });
     if (this.config.openCcsSideBySide) await c.request("launchCCS").catch((e: Error) => this.emit("log", { level: "warn", message: e.message }));
@@ -319,9 +342,140 @@ export class Target extends EventEmitter {
     await this.call(core.key, "target.reset", ...(type ? [type] : []));
   }
 
+  /** Restart one core's program without a reset: PC to the entry point, then runTo. */
   async restart(core: Core) {
-    if (!core.halted) await this.halt(core);
-    await this.call(core.key, "target.restart");
+    await this.quietly([core], async () => {
+      if (!(await this.isHalted(core))) await this.call(core.key, "target.halt");
+      core.halted = true;
+      await this.call(core.key, "target.restart");
+      core.lastReason = "entry";
+      await this.applyRunTo(core, false);
+    });
+  }
+
+  /**
+   * Restart the whole session (D10): "pc" restarts each program, "cpuReset" resets and reloads each core,
+   * "systemReset" resets the SoC once and reloads all cores. Afterwards each core follows its runTo.
+   * Emits 'restarted' when done (the cores' sessions report their new state).
+   */
+  async restartAll(mode: RestartMode = this.config.restart ?? "systemReset", progress?: (m: string) => void) {
+    const say = (m: string) => {
+      progress?.(m);
+      this.emit("log", { level: "info", message: m } satisfies LogNotification);
+    };
+    await this.quietly(this.cores, async () => {
+      for (const core of this.cores) {
+        if (!(await this.isHalted(core))) await this.call(core.key, "target.halt");
+        core.halted = true;
+      }
+      if (mode === "pc") {
+        for (const core of this.cores) await this.call(core.key, "target.restart");
+      } else {
+        if (mode === "systemReset") {
+          const core = this.cores[0];
+          const type = (await this.resetTypes(core)).find((t) => /system/i.test(t));
+          if (!type) throw new TargetError(`${core.name}: the debug server offers no system reset (available: ${(await this.resetTypes(core)).join(", ") || "none"}). Set "restart" to "cpuReset" or "pc".`);
+          say(`${type}…`);
+          await this.call(core.key, "target.reset", type);
+          for (const c of this.cores) {
+            if (!(await this.call<boolean>(c.key, "target.isConnected").catch(() => false))) await this.call(c.key, "target.connect");
+            if (!(await this.isHalted(c))) await this.call(c.key, "target.halt");
+          }
+          if (this.config.initScript) {
+            say("Running init script…");
+            await this.client.request("runScript", { path: this.config.initScript });
+          }
+        } else {
+          for (const core of this.cores) {
+            const type = (await this.resetTypes(core)).find((t) => /cpu|core/i.test(t));
+            await this.call(core.key, "target.reset", ...(type ? [type] : []));
+          }
+        }
+        for (const core of this.cores) {
+          const load = core.config.load ?? "program";
+          if (load === "program" && core.config.program) {
+            say(`Loading ${path.basename(core.config.program)} on ${core.name}…`);
+            await this.call(core.key, "memory.loadProgram", core.config.program);
+          } else if (load === "symbols" && core.config.program) {
+            await this.call(core.key, "symbols.load", core.config.program);
+          }
+        }
+      }
+      for (const core of this.cores) {
+        core.lastReason = "entry";
+        core.startPending = false;
+        if ((core.config.load ?? "program") !== "none") await this.applyRunTo(core, false, say);
+      }
+    });
+    this.emit("restarted");
+  }
+
+  /**
+   * Take the core from its entry point to its runTo target. With deferRun, runTo "run" only marks the core;
+   * its debug session starts it once the breakpoints are set.
+   */
+  private async applyRunTo(core: Core, deferRun: boolean, say?: (m: string) => void) {
+    const to = core.runTo;
+    if (to === false) return;
+    if (to === "run") {
+      if (deferRun) core.startPending = true;
+      else {
+        core.pendingReason = undefined;
+        await this.call(core.key, "target.run", false);
+        core.halted = false;
+      }
+      return;
+    }
+    const address = core.dwarf?.functionByName(to)?.low ?? (await this.call<any>(core.key, "symbols.getAddress", to).catch(() => null));
+    if (address === null || address === undefined) {
+      this.emit("log", { level: "warn", message: `${core.name}: runTo symbol "${to}" not found; staying at the entry point` } satisfies LogNotification);
+      return;
+    }
+    say?.(`${core.name}: running to ${to}…`);
+    const addr = BigInt(address);
+    let id: number;
+    try {
+      id = await this.call<number>(core.key, "breakpoints.add", addr);
+    } catch {
+      const pid = await this.call<number>(core.key, "breakpoints.createProperties", 1);
+      await this.call(core.key, "breakpoints.setProperty", pid, "Hardware Configuration.Location", addr);
+      id = await this.call<number>(core.key, "breakpoints.addWithProperties", pid);
+    }
+    try {
+      await this.call(core.key, "target.run", false);
+      core.halted = false;
+      const t0 = Date.now();
+      const timeout = this.config.runToTimeoutMs ?? 10000;
+      while (!(await this.isHalted(core))) {
+        if (Date.now() - t0 > timeout) {
+          await this.call(core.key, "target.halt");
+          this.emit("log", { level: "warn", message: `${core.name}: "${to}" not reached within ${timeout} ms; halted` } satisfies LogNotification);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      core.halted = true;
+    } finally {
+      await this.call(core.key, "breakpoints.remove", id).catch(() => undefined);
+    }
+  }
+
+  private async isHalted(core: Core): Promise<boolean> {
+    const h = await this.call<boolean>(core.key, "target.isHalted");
+    core.halted = h;
+    return h;
+  }
+
+  /** Run fn while the cores' state changes are hidden from the debug sessions. */
+  private async quietly<T>(cores: Core[], fn: () => Promise<T>): Promise<T> {
+    for (const c of cores) this.quietCores.set(c, (this.quietCores.get(c) ?? 0) + 1);
+    try {
+      return await fn();
+    } finally {
+      // keep quiet until the bridge's state reports for this operation have arrived
+      await new Promise((r) => setTimeout(r, 150));
+      for (const c of cores) this.quietCores.set(c, Math.max(0, (this.quietCores.get(c) ?? 1) - 1));
+    }
   }
 
   async resetTypes(core: Core): Promise<string[]> {
